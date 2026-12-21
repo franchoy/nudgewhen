@@ -1,6 +1,6 @@
 # Phase List — NudgeWhen v0.1.6
 
-**Document status:** Phase 0 bootstrap candidate; 0 Complete / 8 Planned. No phase formally accepted.
+**Document status:** Phase 0 documentary closure candidate — Phases 0 through 0 complete; 1 Complete / 7 Planned. Formal acceptance requires separate maintainer adoption after exact-head closure qualification. Phase 1 remains unauthorized.
 
 The active charter is [release-charter.md](release-charter.md). Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. The D0 route is PARKED and all operational holds remain.
 
@@ -14,7 +14,7 @@ Verify exact baseline, authorized path set, document consistency, unchanged hist
 
 ### Status
 
-Planned
+Complete
 
 ## Phase 1 — Reliable Persistence Architecture Contract
 

@@ -1,6 +1,6 @@
 # OpenCode Governance — Companion Document
 
-**Document status:** Accepted stable OpenCode companion governance; v0.1.6 — Reliable Local Persistence — Phase 0 bootstrap candidate. No v0.1.6 phase is formally accepted. v0.1.5 is released and closed; see its [published release record](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5). The [predecessor snapshot](https://github.com/franchoy/nudgewhen/blob/18e04dcac9be705ca99757242baafd8be9472876/docs/agentic-development/opencode-governance.md) retains the original historical wording.
+**Document status:** Accepted stable OpenCode companion governance; v0.1.6 — Reliable Local Persistence — Phase 0 documentary closure candidate (1 Complete / 7 Planned). Formal Phase 0 acceptance and bootstrap-exception termination require separate maintainer acceptance after exact-head closure qualification. Phase 1 remains unauthorized. v0.1.5 is released and closed; see its [published release record](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5). The [predecessor snapshot](https://github.com/franchoy/nudgewhen/blob/18e04dcac9be705ca99757242baafd8be9472876/docs/agentic-development/opencode-governance.md) retains the original historical wording.
 
 ## Authority and link to `AGENTS.md`
 

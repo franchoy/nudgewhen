@@ -1,6 +1,6 @@
 # Release Charter — NudgeWhen v0.1.6
 
-**Document status:** Phase 0 bootstrap candidate; 0 Complete / 8 Planned. Formal acceptance pending.
+**Document status:** Phase 0 documentary closure candidate — Phases 0 through 0 complete; 1 Complete / 7 Planned. Formal acceptance requires separate maintainer adoption after exact-head closure qualification. Phase 1 remains unauthorized.
 
 ## Release identity
 
@@ -42,11 +42,11 @@ Phase 1 compares same-directory staged replacement (including synchronization an
 
 ## Phase model
 
-The [phase list](phase-list.md) and `scripts/release_contract.json` define Phases 0 through 7. All are Planned in this initial candidate. A phase is not Complete until separately accepted on evidence. Phase 0 defines the release and synchronizes current-facing documents; Phase 1 is not started or authorized.
+The [phase list](phase-list.md) and `scripts/release_contract.json` define Phases 0 through 7. The documentary closure candidate designates Phase 0 `Complete` and Phases 1–7 `Planned` (`1 Complete / 7 Planned`). These are proposed synchronized statuses, not formal acceptance. Phase 0 defines the release and synchronizes current-facing documents; the accepted bootstrap landing is recorded in [EXP-0099](../../agentic-development/experiments/EXP-0099.md). Separate exact-head closure qualification and explicit maintainer acceptance remain required. Phase 1 is not started or authorized.
 
 ## Bootstrap and repository boundaries
 
-Proposed `V0_1_6_PHASE_0_BOOTSTRAP_EXCEPTION_001` is effective only upon a separate explicit maintainer adoption. On the exact authorized release branch and accepted baseline, it substitutes solely the inherited stale active-branch predicate for separately scoped Phase 0 tasks. It does not waive clean/exact baselines, privacy, hard stops, exact paths, validation or Category C. It grants no independent file mutation or repository action. Branch creation is separately authorized and not a termination event. Termination requires mutual document consistency, correct branch, independent review, required exact-head qualification and explicit maintainer acceptance. No reuse after termination. Historical bootstrap and successor exceptions remain terminated or frozen as recorded; no retrospective waiver.
+The separately adopted `V0_1_6_PHASE_0_BOOTSTRAP_EXCEPTION_001` remains in force until separate formal closure acceptance. On the exact authorized release branch and accepted baseline, it substitutes solely the inherited stale active-branch predicate for separately scoped Phase 0 tasks. It does not waive clean/exact baselines, privacy, hard stops, exact paths, validation or Category C. It grants no independent file mutation or repository action. Branch creation is separately authorized and not a termination event. Termination requires mutual document consistency, correct branch, independent review, required exact-head qualification and explicit maintainer acceptance. No reuse after termination. Historical bootstrap and successor exceptions remain terminated or frozen as recorded; no retrospective waiver.
 
 ## Maintenance separation and historical preservation
 

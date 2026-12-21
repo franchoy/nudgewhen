@@ -4,7 +4,7 @@ NudgeWhen is an early-stage experimental open-source project exploring a voice-f
 
 ## Project status
 
-NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. The release-definition bootstrap is pending formal Phase 0 acceptance; phase model: `0 Complete / 8 Planned`. No v0.1.6 product implementation or release is claimed.
+NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. The release-definition bootstrap has landed and passed exact-head local validation and hosted CI. The documentary closure candidate designates Phase 0 `Complete` and Phases 1–7 `Planned` (`1 Complete / 7 Planned`); formal Phase 0 acceptance and bridge termination require separate maintainer acceptance after exact-head closure qualification. Phase 1 remains unauthorized. No v0.1.6 product implementation or release is claimed.
 
 The latest published release is [v0.1.5 — Set Reminder Time](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5), published on 2026-12-07. All eight v0.1.5 lifecycle phases are accepted. Merged main: `18e04dcac9be705ca99757242baafd8be9472876`. Android artifact identity remains `6 / 0.1.5`; the v0.1.6 target `7 / 0.1.6` is future alignment only.
 
