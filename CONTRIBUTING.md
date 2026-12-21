@@ -6,8 +6,8 @@ Thank you for your interest in NudgeWhen. This document explains how to contribu
 
 NudgeWhen is an early-stage experimental open-source Android project. At this phase:
 
-- The `v0.1.0` release is complete and historical; see `docs/releases/v0.1.0/` for its record.
-- The active in-progress release is `v0.1.2`, developed on the `release/v0.1.2` branch.
+- The latest published release is [v0.1.5](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5); v0.1.0 through v0.1.5 release documents are retained as history.
+- The active release definition is `v0.1.6`, on `release/v0.1.6`, with Phase 0 acceptance pending.
 - The repository contains Android source, Gradle build files, a manifest and resources, documentation, agentic-workflow experiment records, and community-health files.
 - A single maintainer reviews contributions.
 - There is no production-readiness or support guarantee; this is experimental software.
@@ -16,7 +16,7 @@ Android source, Gradle, manifest, resources, validation, and CI artefacts now ex
 
 ## Branches and pull-request targets
 
-External contributors should work on a topic branch and target the current release branch. The durable convention is `release/vX.Y.Z`; the current binding is `release/v0.1.2`. The historical `release/v0.1.0` and `release/v0.1.1` branches remain in the repository as evidence of the completed releases and are not the current target for new work. The maintainer reviews and decides whether to merge; there is no guaranteed review time and no guaranteed acceptance.
+External contributors should work on a topic branch and target the current release branch. The durable convention is `release/vX.Y.Z`; the current binding is `release/v0.1.6`. Historical release branches and records are not the current target for new work. The maintainer reviews and decides whether to merge; there is no guaranteed review time and no guaranteed acceptance. Maintainer-led release work continues under the single-release-branch and one-final-PR policy in `AGENTS.md`.
 
 ## What is useful right now
 

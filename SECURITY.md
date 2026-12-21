@@ -6,10 +6,10 @@ NudgeWhen is in an early experimental stage. This document explains how to repor
 
 NudgeWhen is an early experimental project. The current and historical release states are:
 
-- `v0.1.0` is the historical released baseline. The published GitHub `v0.1.0` release, the merged `v0.1.0` release pull request, and the `v0.1.0` release branch exist as historical evidence and are not the active release train.
-- `v0.1.1` is the active documentation, governance, validation, CI, supply-chain, workspace-hygiene, and release metadata hardening release train. It is developed on the single branch `release/v0.1.1`, which is the current state. The published `v0.1.1` release, the merged `v0.1.1` release pull request, and the annotated `v0.1.1` tag do not yet exist.
-- A minimal Android application project exists, including Android source, Gradle build files, the Gradle wrapper, an Android manifest, Android resources, a GitHub Actions CI workflow, a local validation suite, and a locally generated debug APK at `app/build/outputs/apk/debug/app-debug.apk` (ignored and not committed).
-- The released `v0.1.0` baseline contains no reminder, voice, speech, location, geofencing, notification, persistence, contextual-trigger, networking, analytics, telemetry, or background-service functionality. It is a static-screen Android technical baseline only. No production-readiness, stability, security, or compatibility guarantee is made.
+- [v0.1.5](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5) is the latest published experimental source release, with local reminders and persistence. Earlier releases remain historical evidence.
+- v0.1.6 — Reliable Local Persistence — is the active release definition on `release/v0.1.6`; its Phase 0 acceptance is pending. No new implementation or release is claimed.
+- The current save mechanism is not crash-safe atomic replacement. The released application must not be relied on as the sole copy of critical reminders.
+- Android source, local validation and CI exist. No production-readiness, stability, security or general compatibility guarantee is made.
 - This document does not create a production support promise. There is no supported-version matrix at this stage. Supported-version guidance will be added when a releasable production-oriented version exists.
 
 ## Primary reporting route: GitHub private vulnerability reporting
