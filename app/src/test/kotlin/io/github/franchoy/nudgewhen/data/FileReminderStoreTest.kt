@@ -1584,3 +1584,922 @@ class FileReminderStoreTest {
         store: ReminderStore,
     ): List<Reminder> = store.load()
 }
+
+// Phase 2 additions. The preceding accepted test source is preserved byte-for-byte.
+private typealias P2Path = java.nio.file.Path
+private typealias P2Attributes = java.nio.file.attribute.PosixFileAttributes
+private typealias P2Permission = java.nio.file.attribute.PosixFilePermission
+private typealias P2IoException = java.io.IOException
+private typealias P2Recovery = io.github.franchoy.nudgewhen.domain.PersistenceRecoveryRequiredException
+private typealias P2Reason = io.github.franchoy.nudgewhen.domain.PersistenceRecoveryReason
+
+class ReliableFileReminderStorePhase2Test {
+    private companion object {
+        val MODE = setOf(P2Permission.OWNER_READ, P2Permission.OWNER_WRITE)
+        val OLD = listOf(
+            Reminder("a", "Old", done = true, time = LocalDateTime.of(2026, 1, 2, 3, 4)),
+            Reminder("b", "Café\t\r\n"),
+        )
+        val OLD_BYTES = "NWR3\na\tT2xk\t1\t2026-01-02T03:04\nb\tQ2Fmw6kJDQo=\t0\t-".toByteArray(Charsets.UTF_8)
+        val NEW = listOf(
+            Reminder("b", "New", done = true),
+            Reminder("c", "More", time = LocalDateTime.of(2027, 2, 3, 4, 5)),
+        )
+        val NEW_BYTES = "NWR3\nb\tTmV3\t1\t-\nc\tTW9yZQ==\t0\t2027-02-03T04:05".toByteArray(Charsets.UTF_8)
+    }
+
+    private class TraceIo(
+        val parent: P2Path,
+        val canonical: P2Path,
+        val stage: P2Path,
+    ) : ReminderFileIo {
+        val trace = mutableListOf<String>()
+        val faults = mutableMapOf<String, Throwable>()
+        var before: (String) -> Unit = {}
+        var afterMove: () -> Unit = {}
+        var alterAttributes: (P2Path, P2Attributes) -> P2Attributes = { _, attributes -> attributes }
+        var maxWrite = Int.MAX_VALUE
+        var zeroAt: Int? = null
+        var invalidProgressAt: Int? = null
+        var writes = 0
+        var moved = false
+        var prohibitAfterMove = false
+
+        fun reset() {
+            trace.clear()
+            faults.clear()
+            before = {}
+            afterMove = {}
+            alterAttributes = { _, attributes -> attributes }
+            maxWrite = Int.MAX_VALUE
+            zeroAt = null
+            invalidProgressAt = null
+            writes = 0
+            moved = false
+            prohibitAfterMove = false
+        }
+
+        private fun event(name: String) {
+            trace.add(name)
+            if (moved && prohibitAfterMove) throw AssertionError("I/O after acknowledged move: $name")
+            before(name)
+            faults[name]?.let { throw it }
+        }
+
+        private fun label(path: P2Path): String = when (path) {
+            parent -> "parent"
+            canonical -> "canonical"
+            stage -> "stage"
+            else -> throw AssertionError("Unexpected persistence path: $path")
+        }
+
+        override fun resolveParent(path: P2Path): P2Path {
+            assertEquals(parent, path)
+            event("resolve")
+            return NioReminderFileIo.resolveParent(path)
+        }
+
+        override fun attributes(path: P2Path): P2Attributes {
+            event("attributes:${label(path)}")
+            return alterAttributes(path, NioReminderFileIo.attributes(path))
+        }
+
+        override fun checkReadable(path: P2Path, directory: Boolean) {
+            assertEquals(path == parent, directory)
+            event("access:${label(path)}")
+            NioReminderFileIo.checkReadable(path, directory)
+        }
+
+        override fun read(path: P2Path): ByteArray {
+            assertEquals(canonical, path)
+            event("read:canonical")
+            return NioReminderFileIo.read(path)
+        }
+
+        override fun sameFile(first: P2Path, second: P2Path): Boolean {
+            assertEquals(stage, first)
+            assertEquals(canonical, second)
+            event("alias")
+            return NioReminderFileIo.sameFile(first, second)
+        }
+
+        override fun unlink(path: P2Path) {
+            assertEquals(stage, path)
+            event("unlink")
+            NioReminderFileIo.unlink(path)
+        }
+
+        override fun createStage(path: P2Path, permissions: Set<P2Permission>): ReminderStageChannel {
+            assertEquals(stage, path)
+            assertEquals(MODE, permissions)
+            event("create")
+            val channel = NioReminderFileIo.createStage(path, permissions)
+            return object : ReminderStageChannel {
+                override fun write(bytes: java.nio.ByteBuffer): Int {
+                    writes += 1
+                    event("write:$writes")
+                    if (writes == zeroAt) return 0
+                    if (writes == invalidProgressAt) return 1 // Invalid: buffer position did not advance.
+                    val limit = bytes.limit()
+                    if (bytes.remaining() > maxWrite) bytes.limit(bytes.position() + maxWrite)
+                    try {
+                        return channel.write(bytes)
+                    } finally {
+                        bytes.limit(limit)
+                    }
+                }
+
+                override fun force(metadata: Boolean) {
+                    assertTrue("force must include metadata", metadata)
+                    event("force")
+                    channel.force(metadata)
+                }
+
+                override fun close() {
+                    // Release the real fixture resource before injecting loss of
+                    // close acknowledgement; never intentionally leak a descriptor.
+                    channel.close()
+                    event("close")
+                    trace.add("close:acknowledged")
+                }
+            }
+        }
+
+        override fun atomicMove(stage: P2Path, canonical: P2Path) {
+            assertEquals(this.stage, stage)
+            assertEquals(this.canonical, canonical)
+            event("move")
+            NioReminderFileIo.atomicMove(stage, canonical)
+            moved = true
+            afterMove()
+        }
+    }
+
+    private class Fixture(val oldPresent: Boolean) {
+        val parent: P2Path = Files.createTempDirectory("nwr-phase2-").toRealPath()
+        val canonical: P2Path = parent.resolve("reminders.nwr")
+        val stage: P2Path = parent.resolve("reminders.nwr.nwr-stage")
+        val other: P2Path = parent.resolve("reminders.nwr.bak")
+        val io = TraceIo(parent, canonical, stage)
+        val store = FileReminderStore(canonical.toFile(), io)
+
+        init {
+            if (oldPresent) Files.write(canonical, OLD_BYTES)
+            Files.write(other, byteArrayOf(12, 34, 56))
+        }
+
+        fun exists(path: P2Path): Boolean = Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+        fun makeStage(bytes: ByteArray) {
+            Files.createFile(stage, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(MODE))
+            Files.write(stage, bytes)
+        }
+
+        fun assertOld() {
+            if (oldPresent) assertArrayEquals(OLD_BYTES, Files.readAllBytes(canonical))
+            else assertFalse(exists(canonical))
+            assertArrayEquals(byteArrayOf(12, 34, 56), Files.readAllBytes(other))
+            assertEquals(if (oldPresent) OLD else emptyList<Reminder>(), FileReminderStore(canonical.toFile()).load())
+        }
+
+        fun assertCommitted(bytes: ByteArray = NEW_BYTES, list: List<Reminder> = NEW) {
+            assertArrayEquals(bytes, Files.readAllBytes(canonical))
+            assertFalse(exists(stage))
+            assertArrayEquals(byteArrayOf(12, 34, 56), Files.readAllBytes(other))
+            assertEquals(list, FileReminderStore(canonical.toFile()).load())
+        }
+
+        fun dispose() {
+            // Test-owned disposable directory only. Default walk does not follow links.
+            Files.walk(parent).use { paths ->
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }
+    }
+
+    private inline fun fixture(oldPresent: Boolean, action: (Fixture) -> Unit) {
+        val f = Fixture(oldPresent)
+        try {
+            action(f)
+        } finally {
+            f.dispose()
+        }
+    }
+
+    private inline fun both(action: (Fixture) -> Unit) {
+        fixture(false, action)
+        fixture(true, action)
+    }
+
+    private fun TraceIo.count(event: String): Int = trace.count { it == event }
+
+    private fun assertNoPublication(f: Fixture, closes: Int? = null) {
+        assertEquals(0, f.io.count("move"))
+        closes?.let { assertEquals(it, f.io.count("close")) }
+        f.assertOld()
+    }
+
+    private fun assertCleanupAfterAcknowledgedClose(f: Fixture, expectUnlink: Boolean = true) {
+        val trace = f.io.trace
+        val inspections = trace.indices.filter { trace[it] == "attributes:stage" }
+        val close = trace.indexOf("close")
+        val acknowledged = trace.indexOf("close:acknowledged")
+        assertEquals(1, f.io.count("create"))
+        assertEquals(1, f.io.count("close"))
+        assertEquals(1, f.io.count("close:acknowledged"))
+        assertEquals("initial admission, post-create verification, cleanup reinspection", 3, inspections.size)
+        assertTrue(inspections[0] < trace.indexOf("create"))
+        assertTrue(trace.indexOf("create") < inspections[1])
+        assertTrue(inspections[1] < close)
+        assertTrue(close < acknowledged)
+        assertTrue("cleanup inspection must follow successful close acknowledgement", acknowledged < inspections[2])
+        assertEquals(if (expectUnlink) 1 else 0, f.io.count("unlink"))
+        if (expectUnlink) {
+            assertTrue("cleanup unlink must follow reinspection", inspections[2] < trace.indexOf("unlink"))
+        }
+        assertEquals(0, f.io.count("move"))
+    }
+
+    private fun assertTransaction(f: Fixture, bytes: ByteArray = NEW_BYTES) {
+        f.io.before = { event ->
+            if (event == "move") {
+                f.assertOld()
+                assertArrayEquals(bytes, Files.readAllBytes(f.stage))
+                assertEquals(MODE, Files.getPosixFilePermissions(f.stage))
+                assertEquals(1, f.io.count("force"))
+                assertEquals(1, f.io.count("close"))
+                assertTrue(f.io.trace.indexOf("force") < f.io.trace.indexOf("close"))
+                assertTrue(f.io.trace.indexOf("close") < f.io.trace.indexOf("move"))
+            }
+        }
+    }
+
+    private fun assertOneCommit(f: Fixture, staleUnlinks: Int = 0) {
+        assertEquals(1, f.io.count("create"))
+        assertTrue(f.io.writes > 0)
+        assertEquals(1, f.io.count("force"))
+        assertEquals(1, f.io.count("close"))
+        assertEquals(1, f.io.count("move"))
+        assertEquals(staleUnlinks, f.io.count("unlink"))
+        assertEquals("move", f.io.trace.last())
+        assertTrue(f.io.trace.indexOf("create") < f.io.trace.indexOf("write:1"))
+        assertTrue(f.io.trace.indexOf("write:${f.io.writes}") < f.io.trace.indexOf("force"))
+    }
+
+    private fun assertFence(f: Fixture) {
+        val trace = f.io.trace.toList()
+        assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+        assertThrows(IllegalStateException::class.java) { f.store.save(listOf(Reminder("", "invalid"))) }
+        assertEquals(trace, f.io.trace)
+    }
+
+    private fun assertFenceBeforeInputAccess(f: Fixture) {
+        var accesses = 0
+        val trapped = object : AbstractList<Reminder>() {
+            override val size: Int
+                get() {
+                    accesses += 1
+                    throw AssertionError("fenced save accessed candidate size")
+                }
+            override fun get(index: Int): Reminder {
+                accesses += 1
+                throw AssertionError("fenced save accessed candidate item")
+            }
+        }
+        val trace = f.io.trace.toList()
+        val refusal = assertThrows(IllegalStateException::class.java) { f.store.save(trapped) }
+        assertEquals("Persistence recovery requires a fresh process", refusal.message)
+        assertEquals(0, accesses)
+        assertEquals(trace, f.io.trace)
+    }
+
+    private fun assertUnknown(f: Fixture, cause: Throwable) {
+        val failure = assertThrows(P2Recovery::class.java) { f.store.save(NEW) }
+        assertEquals(P2Reason.COMMIT_OUTCOME_UNKNOWN, failure.reason)
+        assertTrue(failure.cause === cause)
+        assertEquals(1, f.io.count("move"))
+        assertEquals(1, f.io.count("close"))
+        assertEquals(0, f.io.count("unlink"))
+        assertEquals("move", f.io.trace.last())
+        f.assertOld()
+        assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+        assertFence(f)
+        f.assertOld()
+    }
+
+    @Test
+    fun Phase2_S01_first_save() = fixture(false) { f ->
+        assertTransaction(f)
+        f.store.save(NEW)
+        assertOneCommit(f)
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S02_atomic_replacement() = fixture(true) { f ->
+        assertTransaction(f)
+        val oracle = f.io.before
+        f.io.before = { event ->
+            oracle(event)
+            if (event == "force") {
+                val trace = f.io.trace.toList()
+                assertThrows(IllegalStateException::class.java) { f.store.save(OLD) }
+                assertEquals(trace, f.io.trace)
+            }
+        }
+        f.store.save(NEW)
+        assertOneCommit(f)
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S03_empty_is_a_committed_header_not_absence() = fixture(true) { f ->
+        val header = "NWR3".toByteArray(Charsets.UTF_8)
+        assertTransaction(f, header)
+        f.store.save(emptyList())
+        assertOneCommit(f)
+        f.assertCommitted(header, emptyList())
+        f.io.reset()
+        f.io.before = { event ->
+            if (event == "move") {
+                assertArrayEquals(header, Files.readAllBytes(f.canonical))
+                assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+            }
+        }
+        f.store.save(NEW)
+        assertOneCommit(f)
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S04_complete_validation_precedes_all_io() = both { f ->
+        val stale = byteArrayOf(1, 2, 3)
+        f.makeStage(stale)
+        val badCandidates = listOf(
+            NEW + Reminder("", "invalid"),
+            NEW + NEW.first(),
+            NEW + Reminder("z", "invalid", time = LocalDateTime.of(2026, 1, 1, 1, 1, 1)),
+        )
+        for (candidate in badCandidates) {
+            assertThrows(IllegalArgumentException::class.java) { f.store.save(candidate) }
+            assertTrue(f.io.trace.isEmpty())
+            assertArrayEquals(stale, Files.readAllBytes(f.stage))
+            f.assertOld()
+        }
+    }
+
+    @Test
+    fun Phase2_S05_parent_canonical_and_access_failures() {
+        both { f ->
+            for (event in listOf("resolve", "attributes:parent", "access:parent", "attributes:canonical") +
+                if (f.oldPresent) listOf("access:canonical") else emptyList()) {
+                f.io.reset()
+                val error = java.nio.file.AccessDeniedException(f.canonical.toString())
+                f.io.faults[event] = error
+                assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === error)
+                assertTrue(assertThrows(P2IoException::class.java) { f.store.load() } === error)
+                assertEquals(0, f.io.count("attributes:stage"))
+                assertEquals(0, f.io.count("create"))
+                assertEquals(0, f.io.count("unlink"))
+                assertNoPublication(f)
+            }
+            val missingParent = f.parent.resolve("missing")
+            val missingTarget = missingParent.resolve("reminders.nwr")
+            val store = FileReminderStore(missingTarget.toFile())
+            assertThrows(java.nio.file.NoSuchFileException::class.java) { store.load() }
+            assertThrows(java.nio.file.NoSuchFileException::class.java) { store.save(NEW) }
+            assertFalse(f.exists(missingParent))
+        }
+        fixture(true) { f ->
+            val error = java.nio.file.NoSuchFileException(f.canonical.toString())
+            f.io.faults["read:canonical"] = error
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.load() } === error)
+            assertEquals(0, f.io.count("create"))
+            assertEquals(0, f.io.count("attributes:stage"))
+            f.assertOld()
+        }
+    }
+
+    @Test
+    fun Phase2_S06_failed_create_without_stage_or_handle() {
+        both { f ->
+            val error = P2IoException("create refused")
+            f.io.faults["create"] = error
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === error)
+            assertEquals(1, f.io.count("create"))
+            assertEquals(0, f.io.count("unlink"))
+            assertFalse(f.exists(f.stage))
+            assertNoPublication(f, 0)
+        }
+        // Force a real CREATE_NEW collision at the seam (a controlled namespace
+        // change outside normal stable custody), not a fake successful creation.
+        both { f ->
+            val colliding = byteArrayOf(21, 22, 23)
+            f.io.before = { event -> if (event == "create") f.makeStage(colliding) }
+            assertThrows(java.nio.file.FileAlreadyExistsException::class.java) { f.store.save(NEW) }
+            assertEquals(1, f.io.count("create"))
+            assertEquals(0, f.io.count("unlink"))
+            assertArrayEquals(colliding, Files.readAllBytes(f.stage))
+            assertNoPublication(f, 0)
+        }
+    }
+
+    @Test
+    fun Phase2_S07_create_failure_with_orphan_never_guesses_ownership() = both { f ->
+        val orphan = byteArrayOf(9, 8, 7)
+        val error = P2IoException("create acknowledgement lost")
+        f.io.before = { event -> if (event == "create") f.makeStage(orphan) }
+        f.io.faults["create"] = error
+        assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === error)
+        assertEquals(0, f.io.count("unlink"))
+        assertArrayEquals(orphan, Files.readAllBytes(f.stage))
+        assertNoPublication(f, 0)
+        // Safe stale unlink failure is a refusal, not permission to create or move.
+        f.io.reset()
+        val unlinkError = P2IoException("stale unlink refused")
+        f.io.faults["unlink"] = unlinkError
+        assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === unlinkError)
+        assertEquals(1, f.io.count("unlink"))
+        assertEquals(0, f.io.count("create"))
+        assertArrayEquals(orphan, Files.readAllBytes(f.stage))
+        assertNoPublication(f, 0)
+        // Owner-read-only stale mode is safe to unlink in the owned directory.
+        Files.setPosixFilePermissions(f.stage, setOf(P2Permission.OWNER_READ))
+        f.io.reset()
+        assertTransaction(f)
+        f.store.save(NEW)
+        assertOneCommit(f, staleUnlinks = 1)
+        assertTrue(f.io.trace.indexOf("unlink") < f.io.trace.indexOf("create"))
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S08_positive_partial_writes_are_completed() = both { f ->
+        f.io.maxWrite = 3
+        assertTransaction(f)
+        f.store.save(NEW)
+        assertTrue(f.io.writes > 1)
+        assertTrue(f.io.writes <= NEW_BYTES.size)
+        assertOneCommit(f)
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S09_write_failure_before_and_after_partial_progress() {
+        for (at in listOf(1, 2)) both { f ->
+            f.io.maxWrite = 3
+            val error = P2IoException("write $at refused")
+            f.io.before = { event ->
+                if (event == "write:$at") {
+                    assertEquals(if (at == 1) 0L else 3L, Files.size(f.stage))
+                    f.assertOld()
+                }
+            }
+            f.io.faults["write:$at"] = error
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === error)
+            assertEquals(at, f.io.writes)
+            assertEquals(0, f.io.count("force"))
+            assertEquals(1, f.io.count("unlink"))
+            assertFalse(f.exists(f.stage))
+            assertNoPublication(f, 1)
+            assertCleanupAfterAcknowledgedClose(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S10_zero_progress_stops_without_spin() {
+        for (invalidCount in listOf(false, true)) both { f ->
+            if (invalidCount) f.io.invalidProgressAt = 1 else f.io.zeroAt = 1
+            assertThrows(P2IoException::class.java) { f.store.save(NEW) }
+            assertEquals(1, f.io.writes)
+            assertEquals(0, f.io.count("force"))
+            assertEquals(1, f.io.count("unlink"))
+            assertFalse(f.exists(f.stage))
+            assertNoPublication(f, 1)
+            assertCleanupAfterAcknowledgedClose(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S11_force_failure_preserves_canonical_even_with_complete_stage() = both { f ->
+        val error = P2IoException("force refused")
+        f.io.before = { event -> if (event == "force") assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage)) }
+        f.io.faults["force"] = error
+        assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === error)
+        assertEquals(1, f.io.count("force"))
+        assertEquals(1, f.io.count("unlink"))
+        assertFalse(f.exists(f.stage))
+        assertNoPublication(f, 1)
+        assertCleanupAfterAcknowledgedClose(f)
+    }
+
+    @Test
+    fun Phase2_S12_close_uncertainty_retains_stage_and_fences_store_and_controller() {
+        both { f ->
+            val error = P2IoException("close acknowledgement lost")
+            f.io.faults["close"] = error
+            val failure = assertThrows(P2Recovery::class.java) { f.store.save(NEW) }
+            assertEquals(P2Reason.PRECOMMIT_RESOURCE_UNCERTAIN, failure.reason)
+            assertTrue(failure.cause === error)
+            assertEquals(1, f.io.count("force"))
+            assertEquals(0, f.io.count("unlink"))
+            assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+            assertNoPublication(f, 1)
+            assertFence(f)
+        }
+        both { f ->
+            val old = if (f.oldPresent) OLD else emptyList()
+            val controller = ReminderController(f.store) { "c" }
+            f.io.reset()
+            f.io.faults["close"] = P2IoException("close acknowledgement lost")
+            val failure = assertThrows(P2Recovery::class.java) { controller.create("More") }
+            assertEquals(P2Reason.PRECOMMIT_RESOURCE_UNCERTAIN, failure.reason)
+            assertTrue(controller.recoveryRequired)
+            assertEquals(old, controller.reminders)
+            val trace = f.io.trace.toList()
+            assertThrows(IllegalStateException::class.java) { controller.create("again") }
+            assertEquals(trace, f.io.trace)
+            assertNoPublication(f, 1)
+            assertFence(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S13_primary_write_or_force_and_secondary_close_failure() {
+        for (event in listOf("write:1", "force")) fixture(true) { f ->
+            val primary = P2IoException("primary $event")
+            val secondary = P2IoException("close acknowledgement lost")
+            f.io.faults[event] = primary
+            f.io.faults["close"] = secondary
+            val failure = assertThrows(P2Recovery::class.java) { f.store.save(NEW) }
+            assertEquals(P2Reason.PRECOMMIT_RESOURCE_UNCERTAIN, failure.reason)
+            assertTrue(failure.cause === primary)
+            assertEquals(1, primary.suppressed.size)
+            assertTrue(primary.suppressed[0] === secondary)
+            assertEquals(0, f.io.count("unlink"))
+            assertTrue(f.exists(f.stage))
+            assertNoPublication(f, 1)
+            assertFence(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S14_cleanup_failure_preserves_primary_and_later_explicit_retry() {
+        both { f ->
+            val primary = P2IoException("force refused")
+            val cleanup = P2IoException("unlink refused")
+            f.io.faults["force"] = primary
+            f.io.faults["unlink"] = cleanup
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === primary)
+            assertEquals(1, primary.suppressed.size)
+            assertTrue(primary.suppressed[0] === cleanup)
+            assertEquals(1, f.io.count("unlink"))
+            assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+            assertNoPublication(f, 1)
+            assertCleanupAfterAcknowledgedClose(f)
+            f.io.reset()
+            assertTransaction(f)
+            f.store.save(NEW)
+            assertOneCommit(f, staleUnlinks = 1)
+            f.assertCommitted()
+        }
+        // Observe unsafe metadata only at cleanup reinspection, not at admission.
+        // The real stage remains a regular owner-only file; the seam models an
+        // unsafe observation under controlled conditions, not a hostile race.
+        for (unsafeKind in listOf("mode", "type", "owner")) both { f ->
+            val primary = P2IoException("force refused before unsafe cleanup: $unsafeKind")
+            var forceFailed = false
+            var unsafeObservations = 0
+            f.io.before = { event ->
+                if (event == "force") {
+                    assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+                    forceFailed = true
+                }
+            }
+            f.io.faults["force"] = primary
+            f.io.alterAttributes = { path, actual ->
+                if (path == f.stage && forceFailed) {
+                    // Do not hide a cleanup attempted before close acknowledgement.
+                    unsafeObservations += 1
+                    object : P2Attributes by actual {
+                        override fun permissions(): MutableSet<P2Permission> =
+                            if (unsafeKind == "mode") (MODE + P2Permission.GROUP_READ).toMutableSet()
+                            else actual.permissions()
+                        override fun isRegularFile(): Boolean = unsafeKind != "type" && actual.isRegularFile
+                        override fun isOther(): Boolean = unsafeKind == "type" || actual.isOther
+                        override fun owner(): java.nio.file.attribute.UserPrincipal =
+                            if (unsafeKind == "owner") object : java.nio.file.attribute.UserPrincipal {
+                                override fun getName(): String = "fixture-unsafe-cleanup-owner"
+                            } else actual.owner()
+                    }
+                } else actual
+            }
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === primary)
+            assertEquals(1, unsafeObservations)
+            assertEquals(1, primary.suppressed.size)
+            assertTrue(primary.suppressed.single() is IllegalStateException)
+            assertEquals(if (unsafeKind == "mode") "Unsafe staging permissions" else "Unsafe staging entry",
+                primary.suppressed.single().message)
+            assertNoPublication(f, 1)
+            assertCleanupAfterAcknowledgedClose(f, expectUnlink = false)
+            assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+            assertEquals(MODE, Files.getPosixFilePermissions(f.stage))
+        }
+    }
+
+    @Test
+    fun Phase2_S15_unsupported_or_mismatched_private_stage_mode() {
+        both { f ->
+            val error = UnsupportedOperationException("private create attributes unsupported")
+            f.io.faults["create"] = error
+            assertTrue(assertThrows(UnsupportedOperationException::class.java) { f.store.save(NEW) } === error)
+            assertFalse(f.exists(f.stage))
+            assertEquals(0, f.io.count("unlink"))
+            assertNoPublication(f, 0)
+        }
+        for (mode in listOf(MODE + P2Permission.GROUP_READ, setOf(P2Permission.OWNER_READ))) both { f ->
+            f.io.alterAttributes = { path, actual ->
+                if (path == f.stage) object : P2Attributes by actual {
+                    override fun permissions(): MutableSet<P2Permission> = mode.toMutableSet()
+                } else actual
+            }
+            assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+            assertEquals(1, f.io.count("create"))
+            assertEquals(0, f.io.writes)
+            assertEquals(0, f.io.count("force"))
+            assertEquals(0, f.io.count("unlink"))
+            assertTrue(f.exists(f.stage))
+            assertNoPublication(f, 1)
+        }
+    }
+
+    @Test
+    fun Phase2_S16_unsupported_atomic_move_fences_without_fallback() = both { f ->
+        val error = java.nio.file.AtomicMoveNotSupportedException(f.stage.toString(), f.canonical.toString(), "fixture")
+        f.io.faults["move"] = error
+        assertUnknown(f, error)
+    }
+
+    @Test
+    fun Phase2_S17_existing_target_refusal_fences_without_delete_first() = fixture(true) { f ->
+        val error = java.nio.file.FileAlreadyExistsException(f.canonical.toString())
+        f.io.faults["move"] = error
+        assertUnknown(f, error)
+    }
+
+    @Test
+    fun Phase2_S18_generic_move_errors_fence_even_before_action() {
+        for (error in listOf(P2IoException("move refused"), SecurityException("move denied"), UnsupportedOperationException("provider refused"))) {
+            both { f ->
+                f.io.faults["move"] = error
+                assertUnknown(f, error)
+            }
+        }
+    }
+
+    @Test
+    fun Phase2_S19_actual_move_then_lost_acknowledgement() {
+        both { f ->
+            assertTransaction(f)
+            val error = P2IoException("move acknowledgement lost")
+            f.io.afterMove = { throw error }
+            val failure = assertThrows(P2Recovery::class.java) { f.store.save(NEW) }
+            assertEquals(P2Reason.COMMIT_OUTCOME_UNKNOWN, failure.reason)
+            assertTrue(failure.cause === error)
+            assertOneCommit(f)
+            f.assertCommitted()
+            assertFence(f)
+            f.assertCommitted()
+        }
+        // Real store + controller, not only a typed fake store exception.
+        both { f ->
+            val old = if (f.oldPresent) OLD else emptyList()
+            val expected = old + Reminder("c", "More")
+            val bytes = ((if (f.oldPresent) OLD_BYTES.toString(Charsets.UTF_8) else "NWR3") +
+                "\nc\tTW9yZQ==\t0\t-").toByteArray(Charsets.UTF_8)
+            val controller = ReminderController(f.store) { "c" }
+            f.io.reset()
+            val error = P2IoException("move acknowledgement lost")
+            f.io.afterMove = { throw error }
+            val failure = assertThrows(P2Recovery::class.java) { controller.create("More") }
+            assertEquals(P2Reason.COMMIT_OUTCOME_UNKNOWN, failure.reason)
+            assertTrue(failure.cause === error)
+            assertTrue(controller.recoveryRequired)
+            assertEquals(old, controller.reminders)
+            f.assertCommitted(bytes, expected)
+            val trace = f.io.trace.toList()
+            assertThrows(IllegalStateException::class.java) { controller.remove("c") }
+            assertEquals(trace, f.io.trace)
+            assertFence(f)
+        }
+        // Independently prove controller fencing with an injected pre-action move failure.
+        both { f ->
+            val controller = ReminderController(f.store) { "c" }
+            f.io.reset()
+            f.io.faults["move"] = P2IoException("move refused")
+            val failure = assertThrows(P2Recovery::class.java) { controller.create("More") }
+            assertEquals(P2Reason.COMMIT_OUTCOME_UNKNOWN, failure.reason)
+            assertTrue(controller.recoveryRequired)
+            assertEquals(if (f.oldPresent) OLD else emptyList<Reminder>(), controller.reminders)
+            f.assertOld()
+            assertFence(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S20_no_fallible_io_after_normal_move_return() = fixture(true) { f ->
+        f.io.prohibitAfterMove = true
+        assertTransaction(f)
+        f.store.save(NEW)
+        assertOneCommit(f)
+        f.assertCommitted()
+    }
+
+    @Test
+    fun Phase2_S21_identical_direct_save_may_replace() = fixture(true) { f ->
+        assertTransaction(f, OLD_BYTES)
+        f.store.save(OLD)
+        assertOneCommit(f)
+        f.assertCommitted(OLD_BYTES, OLD)
+    }
+
+    @Test
+    fun Phase2_S22_sticky_store_fence_precedes_validation_and_path_access() {
+        for (event in listOf("close", "move")) both { f ->
+            f.io.faults[event] = P2IoException("uncertain $event")
+            val failure = assertThrows(P2Recovery::class.java) { f.store.save(NEW) }
+            assertEquals(if (event == "close") P2Reason.PRECOMMIT_RESOURCE_UNCERTAIN else P2Reason.COMMIT_OUTCOME_UNKNOWN, failure.reason)
+            assertFence(f)
+            assertFenceBeforeInputAccess(f)
+            val stageBytes = Files.readAllBytes(f.stage)
+            // Diagnostic read does not clear a fence.
+            assertEquals(if (f.oldPresent) OLD else emptyList<Reminder>(), f.store.load())
+            assertFence(f)
+            assertFenceBeforeInputAccess(f)
+            assertArrayEquals(stageBytes, Files.readAllBytes(f.stage))
+            f.assertOld()
+        }
+    }
+
+    @Test
+    fun Phase2_S23_fatal_move_error_propagates_with_armed_fence() = fixture(true) { f ->
+        val fatal = AssertionError("controlled fatal move error")
+        f.io.faults["move"] = fatal
+        assertTrue(assertThrows(AssertionError::class.java) { f.store.save(NEW) } === fatal)
+        assertEquals(1, f.io.count("move"))
+        assertEquals(0, f.io.count("unlink"))
+        assertArrayEquals(NEW_BYTES, Files.readAllBytes(f.stage))
+        f.assertOld()
+        assertFence(f)
+    }
+
+    @Test
+    fun Phase2_S24_stage_hardlink_alias_is_never_unlinked() = fixture(true) { f ->
+        // Real provider support is required for this observation; do not mock success.
+        // The canonical mode is set to 0600 so alias, not broad mode, is the refusal.
+        Files.setPosixFilePermissions(f.canonical, MODE)
+        Files.createLink(f.stage, f.canonical)
+        assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+        assertEquals(1, f.io.count("alias"))
+        assertEquals(0, f.io.count("unlink"))
+        assertEquals(0, f.io.count("create"))
+        assertTrue(Files.isSameFile(f.stage, f.canonical))
+        assertArrayEquals(OLD_BYTES, Files.readAllBytes(f.stage))
+        assertNoPublication(f)
+    }
+
+    @Test
+    fun Phase2_S25_unsafe_stage_entries_are_retained_without_following() {
+        for (kind in listOf("symlink", "dangling", "directory", "owner", "mode")) both { f ->
+            when (kind) {
+                "symlink" -> Files.createSymbolicLink(f.stage, f.other)
+                "dangling" -> Files.createSymbolicLink(f.stage, f.parent.resolve("absent"))
+                "directory" -> {
+                    Files.createDirectory(f.stage)
+                    Files.write(f.stage.resolve("sentinel"), byteArrayOf(42))
+                }
+                "owner" -> {
+                    f.makeStage(byteArrayOf(4))
+                    f.io.alterAttributes = { path, actual ->
+                        if (path == f.stage) object : P2Attributes by actual {
+                            override fun owner(): java.nio.file.attribute.UserPrincipal =
+                                object : java.nio.file.attribute.UserPrincipal {
+                                    override fun getName(): String = "fixture-different-owner"
+                                }
+                        } else actual
+                    }
+                }
+                "mode" -> {
+                    f.makeStage(byteArrayOf(4))
+                    Files.setPosixFilePermissions(f.stage, MODE + P2Permission.GROUP_READ)
+                }
+            }
+            assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+            assertTrue(f.exists(f.stage))
+            assertEquals(0, f.io.count("unlink"))
+            assertEquals(0, f.io.count("create"))
+            assertEquals(0, f.io.count("alias"))
+            when (kind) {
+                "symlink" -> assertEquals(f.other, Files.readSymbolicLink(f.stage))
+                "dangling" -> assertEquals(f.parent.resolve("absent"), Files.readSymbolicLink(f.stage))
+                "directory" -> assertArrayEquals(byteArrayOf(42), Files.readAllBytes(f.stage.resolve("sentinel")))
+                else -> assertArrayEquals(byteArrayOf(4), Files.readAllBytes(f.stage))
+            }
+            assertNoPublication(f)
+        }
+    }
+
+    @Test
+    fun Phase2_S26_unsafe_canonical_parent_and_unrelated_paths() {
+        for (kind in listOf("symlink", "dangling", "directory", "nonregular", "owner")) fixture(false) { f ->
+            when (kind) {
+                "symlink" -> Files.createSymbolicLink(f.canonical, f.other)
+                "dangling" -> Files.createSymbolicLink(f.canonical, f.parent.resolve("absent"))
+                "directory" -> {
+                    Files.createDirectory(f.canonical)
+                    Files.write(f.canonical.resolve("sentinel"), byteArrayOf(42))
+                }
+                "nonregular" -> {
+                    Files.write(f.canonical, OLD_BYTES)
+                    f.io.alterAttributes = { path, actual ->
+                        if (path == f.canonical) object : P2Attributes by actual {
+                            override fun isRegularFile(): Boolean = false
+                            override fun isOther(): Boolean = true
+                        } else actual
+                    }
+                }
+                "owner" -> {
+                    Files.write(f.canonical, OLD_BYTES)
+                    f.io.alterAttributes = { path, actual ->
+                        if (path == f.canonical) object : P2Attributes by actual {
+                            override fun owner(): java.nio.file.attribute.UserPrincipal =
+                                object : java.nio.file.attribute.UserPrincipal {
+                                    override fun getName(): String = "fixture-different-owner"
+                                }
+                        } else actual
+                    }
+                }
+            }
+            assertThrows(IllegalStateException::class.java) { f.store.load() }
+            assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+            assertEquals(0, f.io.count("attributes:stage"))
+            assertEquals(0, f.io.count("unlink"))
+            assertEquals(0, f.io.count("create"))
+            assertEquals(0, f.io.count("move"))
+            assertTrue(f.exists(f.canonical))
+            assertFalse(f.exists(f.stage))
+            assertArrayEquals(byteArrayOf(12, 34, 56), Files.readAllBytes(f.other))
+            when (kind) {
+                "symlink" -> assertEquals(f.other, Files.readSymbolicLink(f.canonical))
+                "dangling" -> assertEquals(f.parent.resolve("absent"), Files.readSymbolicLink(f.canonical))
+                "directory" -> assertArrayEquals(byteArrayOf(42), Files.readAllBytes(f.canonical.resolve("sentinel")))
+                else -> assertArrayEquals(OLD_BYTES, Files.readAllBytes(f.canonical))
+            }
+        }
+        fixture(false) { f ->
+            val unsafeParent = f.other.resolve("reminders.nwr")
+            val store = FileReminderStore(unsafeParent.toFile())
+            // Provider may reject real-path resolution or return a non-directory.
+            assertThrows(Exception::class.java) { store.load() }
+            assertThrows(Exception::class.java) { store.save(NEW) }
+            assertArrayEquals(byteArrayOf(12, 34, 56), Files.readAllBytes(f.other))
+            val sibling = f.parent.resolve("another.nwr.nwr-stage")
+            val newer = f.parent.resolve("reminders.nwr.new")
+            Files.write(sibling, byteArrayOf(3))
+            Files.write(newer, byteArrayOf(4))
+            f.store.save(NEW)
+            f.assertCommitted()
+            assertArrayEquals(byteArrayOf(3), Files.readAllBytes(sibling))
+            assertArrayEquals(byteArrayOf(4), Files.readAllBytes(newer))
+        }
+    }
+
+    @Test
+    fun Phase2_C06_legacy_noops_do_not_access_any_io_or_staging() {
+        for (wire in listOf("NWR1\na\tSGVsbG8=", "NWR2\na\tSGVsbG8=\t1")) fixture(false) { f ->
+            val original = wire.toByteArray(Charsets.UTF_8)
+            Files.write(f.canonical, original)
+            val orphan = byteArrayOf(6, 7, 8)
+            f.makeStage(orphan)
+            var ids = 0
+            val controller = ReminderController(f.store) { ids += 1; "new" }
+            val done = wire.startsWith("NWR2")
+            assertEquals(listOf(Reminder("a", "Hello", done = done)), controller.reminders)
+            assertEquals(0, f.io.count("attributes:stage"))
+            f.io.reset()
+            controller.create("   ")
+            controller.remove("missing")
+            assertFalse(controller.edit("missing", "new"))
+            assertFalse(controller.edit("a", "  "))
+            assertTrue(controller.edit("a", " Hello "))
+            assertFalse(controller.setDone("missing", true))
+            assertTrue(controller.setDone("a", done))
+            assertFalse(controller.setTime("missing", LocalDateTime.of(2026, 1, 1, 1, 1, 1)))
+            assertTrue(controller.setTime("a", null))
+            assertEquals(0, ids)
+            assertTrue(f.io.trace.isEmpty())
+            assertArrayEquals(original, Files.readAllBytes(f.canonical))
+            assertArrayEquals(orphan, Files.readAllBytes(f.stage))
+        }
+    }
+}

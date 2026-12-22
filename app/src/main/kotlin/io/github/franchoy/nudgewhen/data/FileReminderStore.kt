@@ -1,13 +1,28 @@
 package io.github.franchoy.nudgewhen.data
 
+import io.github.franchoy.nudgewhen.domain.PersistenceRecoveryReason
+import io.github.franchoy.nudgewhen.domain.PersistenceRecoveryRequiredException
 import io.github.franchoy.nudgewhen.domain.Reminder
 import io.github.franchoy.nudgewhen.domain.ReminderStore
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.nio.channels.FileChannel
+import java.nio.file.AccessMode
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFileAttributes
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipal
 import java.time.DateTimeException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -69,26 +84,34 @@ import java.util.Base64
  * - Malformed persisted data raises `IllegalStateException`.
  *
  * Validation correctness boundary:
- * - `save` validates the complete input list before opening/truncating the
- *   target file, so a failed validation cannot destroy an existing valid
- *   file on disk.
+ * - `save` validates the complete input list before accessing the filesystem.
+ *   A failed validation does not modify the canonical or staging file.
  * - `save` serializes the complete output in memory before writing.
  * - Legacy-format lazy migration to NWR3 is provided by controller-level
  *   no-save paths (same-state `setDone`, same-state `setTime` and
  *   normalized-identical `edit`), which do not invoke `save`. The first
  *   successful persistence-changing save rewrites the complete file as NWR3.
- * - This implementation does not promise preservation of old on-disk bytes
- *   after an actual filesystem I/O failure during write, and it does not
- *   claim crash-safe atomic filesystem replacement.
+ * - Save uses private same-directory staging, complete channel writing,
+ *   force, established close and one atomic namespace replacement.
+ * - A move exception or uncertain channel closure fences subsequent saves.
+ *   Load reads only the canonical file; it never clears the fence.
+ * - Requires a stable app-owned local directory and one serial writer.
+ *   No universal power-loss or durable-directory-commit guarantee.
  */
-class FileReminderStore(
+class FileReminderStore internal constructor(
     private val file: File,
+    private val io: ReminderFileIo,
 ) : ReminderStore {
+    constructor(file: File) : this(file, NioReminderFileIo)
+
+    private var recoveryRequired = false
+    private var saveInProgress = false
 
     override fun load(): List<Reminder> {
-        if (!file.exists()) return emptyList()
+        val target = resolveTarget()
+        if (!inspectCanonical(target)) return emptyList()
 
-        val rawBytes = file.readBytes()
+        val rawBytes = io.read(target.canonical)
 
         val fileText: String = decodeStrictUtf8(rawBytes, "persistence file")
 
@@ -200,6 +223,17 @@ class FileReminderStore(
     }
 
     override fun save(reminders: List<Reminder>) {
+        check(!recoveryRequired) { "Persistence recovery requires a fresh process" }
+        check(!saveInProgress) { "Reentrant persistence save" }
+        saveInProgress = true
+        try {
+            saveValidated(reminders)
+        } finally {
+            saveInProgress = false
+        }
+    }
+
+    private fun saveValidated(reminders: List<Reminder>) {
         val seenIds = HashSet<String>(reminders.size)
         for (reminder in reminders) {
             validateSaveId(reminder.id)
@@ -210,7 +244,143 @@ class FileReminderStore(
         }
 
         val encoded: ByteArray = serialize(reminders)
-        file.writeBytes(encoded)
+        publish(encoded)
+    }
+
+    private data class Target(val canonical: Path, val owner: UserPrincipal)
+
+    private fun resolveTarget(): Target {
+        val absolute = file.toPath().toAbsolutePath()
+        val leaf = absolute.fileName ?: throw IOException("Missing canonical leaf")
+        require(leaf.toString() != "." && leaf.toString() != "..") { "Unsafe canonical leaf" }
+        val parent = io.resolveParent(absolute.parent ?: throw IOException("Missing parent"))
+        val attributes = io.attributes(parent)
+        check(attributes.isDirectory) { "Persistence parent is not a directory" }
+        io.checkReadable(parent, directory = true)
+        return Target(parent.resolve(leaf), attributes.owner())
+    }
+
+    // Only absence from the exact leaf inspection is interpreted as absence.
+    // Parent resolution, access checks and subsequent reads are outside this catch.
+    private fun inspectLeaf(path: Path): PosixFileAttributes? = try {
+        io.attributes(path)
+    } catch (absent: NoSuchFileException) {
+        null
+    }
+
+    private fun inspectCanonical(target: Target): Boolean {
+        val attributes = inspectLeaf(target.canonical) ?: return false
+        check(attributes.isRegularFile && attributes.owner() == target.owner) {
+            "Unsafe canonical persistence file"
+        }
+        io.checkReadable(target.canonical, directory = false)
+        return true
+    }
+
+    private fun requireSafeStage(
+        stage: Path,
+        attributes: PosixFileAttributes,
+        target: Target,
+        canonicalPresent: Boolean,
+        exactMode: Boolean,
+    ) {
+        check(attributes.isRegularFile && attributes.owner() == target.owner) {
+            "Unsafe staging entry"
+        }
+        val permissions = attributes.permissions()
+        check(if (exactMode) permissions == STAGE_PERMISSIONS else STAGE_PERMISSIONS.containsAll(permissions)) {
+            "Unsafe staging permissions"
+        }
+        check(!canonicalPresent || !io.sameFile(stage, target.canonical)) {
+            "Staging entry aliases the canonical file"
+        }
+    }
+
+    private fun publish(encoded: ByteArray) {
+        val target = resolveTarget()
+        val canonicalPresent = inspectCanonical(target)
+        val stage = target.canonical.resolveSibling(target.canonical.fileName.toString() + ".nwr-stage")
+        val stale = inspectLeaf(stage)
+        if (stale != null) {
+            requireSafeStage(stage, stale, target, canonicalPresent, exactMode = false)
+            io.unlink(stage)
+        }
+
+        // A failed create that did not return a handle establishes no ownership.
+        val channel = io.createStage(stage, STAGE_PERMISSIONS)
+        var verified = false
+        var primary: Throwable? = null
+        try {
+            requireSafeStage(stage, io.attributes(stage), target, canonicalPresent, exactMode = true)
+            verified = true
+            val bytes = ByteBuffer.wrap(encoded)
+            while (bytes.hasRemaining()) {
+                val before = bytes.position()
+                val remaining = bytes.remaining()
+                val limit = bytes.limit()
+                val written = channel.write(bytes)
+                if (written <= 0 || written > remaining || bytes.position() - before != written || bytes.limit() != limit) {
+                    throw IOException("Invalid staging write progress")
+                }
+            }
+            channel.force(true)
+        } catch (failure: Throwable) {
+            primary = failure
+        }
+
+        // Exactly one close attempt, including a failed write/force/verification.
+        // Never retry close or unlink while closure is uncertain.
+        try {
+            channel.close()
+        } catch (closeFailure: Throwable) {
+            recoveryRequired = true
+            val earlier = primary
+            if (earlier != null && earlier !is Exception) {
+                suppress(earlier, closeFailure)
+                throw earlier
+            }
+            if (closeFailure !is Exception) {
+                if (earlier != null) suppress(closeFailure, earlier)
+                throw closeFailure
+            }
+            val cause = earlier ?: closeFailure
+            if (earlier != null) suppress(earlier, closeFailure)
+            throw PersistenceRecoveryRequiredException(PersistenceRecoveryReason.PRECOMMIT_RESOURCE_UNCERTAIN, cause)
+        }
+
+        val failure = primary
+        if (failure != null) {
+            if (verified) {
+                // Stable private-directory custody is required. Reinspect before the
+                // single cleanup attempt; never unlink an unverified/unsafe leaf.
+                try {
+                    requireSafeStage(stage, io.attributes(stage), target, canonicalPresent, exactMode = true)
+                    io.unlink(stage)
+                } catch (cleanupFailure: Throwable) {
+                    if (cleanupFailure !is Exception && failure is Exception) {
+                        suppress(cleanupFailure, failure)
+                        throw cleanupFailure
+                    }
+                    suppress(failure, cleanupFailure)
+                }
+            }
+            throw failure
+        }
+
+        // The actual atomic replacement is the commit point. Any exceptional
+        // completion is unacknowledged, even when the provider refused to move.
+        recoveryRequired = true
+        try {
+            io.atomicMove(stage, target.canonical)
+        } catch (failure: Exception) {
+            throw PersistenceRecoveryRequiredException(PersistenceRecoveryReason.COMMIT_OUTCOME_UNKNOWN, failure)
+        }
+        // Only a normal move return acknowledges publication. No later I/O.
+        recoveryRequired = false
+    }
+
+    private fun suppress(primary: Throwable, secondary: Throwable) {
+        if (primary !== secondary) primary.addSuppressed(secondary)
     }
 
     private fun serialize(reminders: List<Reminder>): ByteArray {
@@ -350,6 +520,8 @@ class FileReminderStore(
         const val HEADER_NWR2: String = "NWR2"
         const val HEADER_NWR3: String = "NWR3"
 
+        private val STAGE_PERMISSIONS = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+
         private const val ABSENT_TIME_LITERAL: String = "-"
         private const val MIN_TIME_YEAR: Int = 1
         private const val MAX_TIME_YEAR: Int = 9999
@@ -357,5 +529,61 @@ class FileReminderStore(
         private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter
             .ofPattern("uuuu-MM-dd'T'HH:mm")
             .withResolverStyle(ResolverStyle.STRICT)
+    }
+}
+
+/** Internal deterministic fault seam. Production uses only the default adapter. */
+internal interface ReminderStageChannel {
+    fun write(bytes: ByteBuffer): Int
+    fun force(metadata: Boolean)
+    fun close()
+}
+
+internal interface ReminderFileIo {
+    fun resolveParent(path: Path): Path
+    fun attributes(path: Path): PosixFileAttributes
+    fun checkReadable(path: Path, directory: Boolean)
+    fun read(path: Path): ByteArray
+    fun sameFile(first: Path, second: Path): Boolean
+    fun unlink(path: Path)
+    fun createStage(path: Path, permissions: Set<PosixFilePermission>): ReminderStageChannel
+    fun atomicMove(stage: Path, canonical: Path)
+}
+
+internal object NioReminderFileIo : ReminderFileIo {
+    override fun resolveParent(path: Path): Path = path.toRealPath()
+
+    override fun attributes(path: Path): PosixFileAttributes =
+        Files.readAttributes(path, PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+
+    override fun checkReadable(path: Path, directory: Boolean) {
+        val provider = path.fileSystem.provider()
+        if (directory) provider.checkAccess(path, AccessMode.READ, AccessMode.EXECUTE)
+        else provider.checkAccess(path, AccessMode.READ)
+    }
+
+    override fun read(path: Path): ByteArray = Files.readAllBytes(path)
+
+    override fun sameFile(first: Path, second: Path): Boolean = Files.isSameFile(first, second)
+
+    override fun unlink(path: Path) {
+        Files.delete(path)
+    }
+
+    override fun createStage(path: Path, permissions: Set<PosixFilePermission>): ReminderStageChannel {
+        val channel = FileChannel.open(
+            path,
+            setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW),
+            PosixFilePermissions.asFileAttribute(permissions),
+        )
+        return object : ReminderStageChannel {
+            override fun write(bytes: ByteBuffer): Int = channel.write(bytes)
+            override fun force(metadata: Boolean) = channel.force(metadata)
+            override fun close() = channel.close()
+        }
+    }
+
+    override fun atomicMove(stage: Path, canonical: Path) {
+        Files.move(stage, canonical, StandardCopyOption.ATOMIC_MOVE)
     }
 }

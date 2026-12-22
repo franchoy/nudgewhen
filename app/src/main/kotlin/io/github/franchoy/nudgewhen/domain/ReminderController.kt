@@ -7,67 +7,76 @@ class ReminderController(
     private val idGenerator: () -> String,
 ) {
     private var state: List<Reminder> = store.load().toList()
+    private var mutationInProgress = false
+
+    /** The last published list is a stale read-only snapshot while this is true. */
+    var recoveryRequired: Boolean = false
+        private set
 
     val reminders: List<Reminder>
         get() = state
 
     fun create(text: String) {
-        val normalizedText = text.trim()
-        if (normalizedText.isEmpty()) return
+        mutation {
+            val normalizedText = text.trim()
+            if (normalizedText.isEmpty()) return@mutation
 
-        val generatedId = idGenerator()
-        validateGeneratedIdGrammar(generatedId)
-        if (state.any { it.id == generatedId }) {
-            throw IllegalArgumentException("Duplicate reminder id: $generatedId")
+            val generatedId = idGenerator()
+            validateGeneratedIdGrammar(generatedId)
+            if (state.any { it.id == generatedId }) {
+                throw IllegalArgumentException("Duplicate reminder id: $generatedId")
+            }
+
+            val candidate: List<Reminder> = state + Reminder(generatedId, normalizedText)
+            saveAndPublish(candidate)
         }
-
-        val candidate: List<Reminder> = state + Reminder(generatedId, normalizedText)
-        store.save(candidate)
-        state = candidate
     }
 
     fun remove(id: String) {
-        val index = state.indexOfFirst { it.id == id }
-        if (index < 0) return
+        mutation {
+            val index = state.indexOfFirst { it.id == id }
+            if (index < 0) return@mutation
 
-        val mutableCandidate = state.toMutableList()
-        mutableCandidate.removeAt(index)
-        val candidate: List<Reminder> = mutableCandidate
-        store.save(candidate)
-        state = candidate
+            val mutableCandidate = state.toMutableList()
+            mutableCandidate.removeAt(index)
+            val candidate: List<Reminder> = mutableCandidate
+            saveAndPublish(candidate)
+        }
     }
 
     fun edit(id: String, text: String): Boolean {
-        val index = state.indexOfFirst { it.id == id }
-        if (index < 0) return false
+        return mutation {
+            val index = state.indexOfFirst { it.id == id }
+            if (index < 0) return@mutation false
 
-        val normalizedText = text.trim()
-        if (normalizedText.isEmpty()) return false
+            val normalizedText = text.trim()
+            if (normalizedText.isEmpty()) return@mutation false
 
-        if (state[index].text == normalizedText) return true
+            if (state[index].text == normalizedText) return@mutation true
 
-        val mutableCandidate = state.toMutableList()
-        mutableCandidate[index] = state[index].copy(
-            text = normalizedText,
-        )
-        val candidate: List<Reminder> = mutableCandidate
-        store.save(candidate)
-        state = candidate
-        return true
+            val mutableCandidate = state.toMutableList()
+            mutableCandidate[index] = state[index].copy(
+                text = normalizedText,
+            )
+            val candidate: List<Reminder> = mutableCandidate
+            saveAndPublish(candidate)
+            true
+        }
     }
 
     fun setDone(id: String, done: Boolean): Boolean {
-        val index = state.indexOfFirst { it.id == id }
-        if (index < 0) return false
+        return mutation {
+            val index = state.indexOfFirst { it.id == id }
+            if (index < 0) return@mutation false
 
-        if (state[index].done == done) return true
+            if (state[index].done == done) return@mutation true
 
-        val mutableCandidate = state.toMutableList()
-        mutableCandidate[index] = state[index].copy(done = done)
-        val candidate: List<Reminder> = mutableCandidate
-        store.save(candidate)
-        state = candidate
-        return true
+            val mutableCandidate = state.toMutableList()
+            mutableCandidate[index] = state[index].copy(done = done)
+            val candidate: List<Reminder> = mutableCandidate
+            saveAndPublish(candidate)
+            true
+        }
     }
 
     /**
@@ -89,19 +98,44 @@ class ReminderController(
      * propagates its exception and leaves the in-memory state unchanged.
      */
     fun setTime(id: String, time: LocalDateTime?): Boolean {
-        val index = state.indexOfFirst { it.id == id }
-        if (index < 0) return false
+        return mutation {
+            val index = state.indexOfFirst { it.id == id }
+            if (index < 0) return@mutation false
 
-        validateReminderTime(time)
+            validateReminderTime(time)
 
-        if (state[index].time == time) return true
+            if (state[index].time == time) return@mutation true
 
-        val mutableCandidate = state.toMutableList()
-        mutableCandidate[index] = state[index].copy(time = time)
-        val candidate: List<Reminder> = mutableCandidate
-        store.save(candidate)
+            val mutableCandidate = state.toMutableList()
+            mutableCandidate[index] = state[index].copy(time = time)
+            val candidate: List<Reminder> = mutableCandidate
+            saveAndPublish(candidate)
+            true
+        }
+    }
+
+    private inline fun <T> mutation(action: () -> T): T {
+        check(!recoveryRequired) { "Persistence recovery requires a fresh process" }
+        check(!mutationInProgress) { "Reentrant reminder mutation" }
+        mutationInProgress = true
+        try {
+            return action()
+        } finally {
+            mutationInProgress = false
+        }
+    }
+
+    private fun saveAndPublish(candidate: List<Reminder>) {
+        try {
+            store.save(candidate)
+        } catch (failure: PersistenceRecoveryRequiredException) {
+            recoveryRequired = true
+            throw failure
+        } catch (fatal: Error) {
+            recoveryRequired = true
+            throw fatal
+        }
         state = candidate
-        return true
     }
 
     private fun validateReminderTime(time: LocalDateTime?) {

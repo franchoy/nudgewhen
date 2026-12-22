@@ -1040,3 +1040,255 @@ class ReminderControllerTest {
         assertEquals("new-id", controller.reminders[0].id)
     }
 }
+// Phase 2 additions. The preceding accepted test source is preserved byte-for-byte.
+class ReliableReminderControllerPhase2Test {
+    private companion object {
+        val TIME = LocalDateTime.of(2026, 12, 22, 12, 30)
+        val OLD = listOf(
+            Reminder("a", "First"),
+            Reminder("b", "Second", done = true, time = TIME),
+        )
+        val NEW_TIME = LocalDateTime.of(2027, 1, 2, 3, 4)
+    }
+
+    private class ObservingStore : ReminderStore {
+        var canonical = OLD
+        val attempted = mutableListOf<List<Reminder>>()
+        var callback: (List<Reminder>) -> Unit = {}
+        var failure: Throwable? = null
+        override fun load(): List<Reminder> = canonical.toList()
+        override fun save(reminders: List<Reminder>) {
+            attempted.add(reminders.toList())
+            callback(reminders)
+            failure?.let { throw it }
+            canonical = reminders.toList()
+        }
+    }
+
+    private class Session {
+        val store = ObservingStore()
+        var generated = 0
+        var nextId = "new"
+        val controller = ReminderController(store) {
+            generated += 1
+            nextId
+        }
+    }
+
+    private data class Mutation(
+        val name: String,
+        val apply: (ReminderController) -> Any?,
+        val expected: List<Reminder>,
+        val expectedReturn: Any?,
+        val ids: Int,
+    )
+
+    private fun effective(): List<Mutation> = listOf(
+        Mutation("create", { it.create("  Third  ") }, OLD + Reminder("new", "Third"), Unit, 1),
+        Mutation("remove", { it.remove("a") }, listOf(OLD[1]), Unit, 0),
+        Mutation("edit", { it.edit("a", "  Edited  ") }, listOf(OLD[0].copy(text = "Edited"), OLD[1]), true, 0),
+        Mutation("done", { it.setDone("a", true) }, listOf(OLD[0].copy(done = true), OLD[1]), true, 0),
+        Mutation("time", { it.setTime("a", NEW_TIME) }, listOf(OLD[0].copy(time = NEW_TIME), OLD[1]), true, 0),
+    )
+
+    private fun allEntries(): List<(ReminderController) -> Any?> = effective().map { it.apply } + listOf<(ReminderController) -> Any?>(
+        { controller -> controller.create("   ") },
+        { controller -> controller.remove("missing") },
+        { controller -> controller.edit("missing", "new") },
+        { controller -> controller.edit("a", "  ") },
+        { controller -> controller.edit("a", " First ") },
+        { controller -> controller.setDone("missing", true) },
+        { controller -> controller.setDone("a", false) },
+        { controller -> controller.setTime("missing", LocalDateTime.of(2026, 1, 1, 1, 1, 1)) },
+        { controller -> controller.setTime("a", null) },
+        { controller -> controller.setTime("a", LocalDateTime.of(2026, 1, 1, 1, 1, 1)) },
+    )
+
+    private fun observeOld(s: Session, mutation: Mutation) {
+        s.store.callback = { candidate ->
+            assertEquals(mutation.name, OLD, s.controller.reminders)
+            assertEquals(mutation.name, OLD, s.store.canonical)
+            assertEquals(mutation.name, mutation.expected, candidate)
+            assertEquals(mutation.name, false, s.controller.recoveryRequired)
+        }
+    }
+
+    private fun assertFenced(s: Session) {
+        val attempted = s.store.attempted.toList()
+        val generated = s.generated
+        val published = s.controller.reminders.toList()
+        for (entry in allEntries()) {
+            assertThrows(IllegalStateException::class.java) { entry(s.controller) }
+            assertEquals(attempted, s.store.attempted)
+            assertEquals(generated, s.generated)
+            assertEquals(published, s.controller.reminders)
+            assertEquals(true, s.controller.recoveryRequired)
+        }
+    }
+
+    @Test
+    fun Phase2_C01_all_five_effective_mutations_publish_only_after_save() {
+        for (mutation in effective()) {
+            val s = Session()
+            observeOld(s, mutation)
+            assertEquals(mutation.name, mutation.expectedReturn, mutation.apply(s.controller))
+            assertEquals(mutation.name, listOf(mutation.expected), s.store.attempted)
+            assertEquals(mutation.name, mutation.expected, s.store.canonical)
+            assertEquals(mutation.name, mutation.expected, s.controller.reminders)
+            assertEquals(mutation.name, mutation.ids, s.generated)
+            assertEquals(mutation.name, false, s.controller.recoveryRequired)
+        }
+    }
+
+    @Test
+    fun Phase2_C02_ordinary_failure_preserves_state_identity_and_explicit_retry() {
+        for (mutation in effective()) {
+            val s = Session()
+            observeOld(s, mutation)
+            val failure = java.io.IOException("precommit ${mutation.name}")
+            s.store.failure = failure
+            assertSame(failure, assertThrows(java.io.IOException::class.java) { mutation.apply(s.controller) })
+            assertEquals(OLD, s.controller.reminders)
+            assertEquals(OLD, s.store.canonical)
+            assertEquals(listOf(mutation.expected), s.store.attempted)
+            assertEquals(false, s.controller.recoveryRequired)
+            assertEquals(mutation.ids, s.generated)
+            s.store.failure = null
+            assertEquals(mutation.expectedReturn, mutation.apply(s.controller))
+            assertEquals(listOf(mutation.expected, mutation.expected), s.store.attempted)
+            assertEquals(mutation.expected, s.controller.reminders)
+            assertEquals(mutation.expected, s.store.canonical)
+            assertEquals(2 * mutation.ids, s.generated)
+            assertEquals(false, s.controller.recoveryRequired)
+        }
+    }
+
+    private fun checkTyped(reason: PersistenceRecoveryReason) {
+        for (mutation in effective()) {
+            val s = Session()
+            observeOld(s, mutation)
+            val cause = java.io.IOException("injected $reason")
+            val failure = PersistenceRecoveryRequiredException(reason, cause)
+            s.store.failure = failure
+            assertSame(failure, assertThrows(PersistenceRecoveryRequiredException::class.java) { mutation.apply(s.controller) })
+            assertSame(cause, failure.cause)
+            assertEquals(reason, failure.reason)
+            assertEquals(OLD, s.controller.reminders)
+            assertEquals(OLD, s.store.canonical)
+            assertEquals(listOf(mutation.expected), s.store.attempted)
+            assertEquals(mutation.ids, s.generated)
+            assertEquals(true, s.controller.recoveryRequired)
+            // Fake store proves controller semantics only. S12/S19 prove real-file outcomes.
+            assertFenced(s)
+        }
+    }
+
+    @Test
+    fun Phase2_C03_unknown_move_retains_stale_snapshot_and_rethrows_same_error() {
+        checkTyped(PersistenceRecoveryReason.COMMIT_OUTCOME_UNKNOWN)
+    }
+
+    @Test
+    fun Phase2_C04_uncertain_close_retains_snapshot_and_rethrows_same_error() {
+        checkTyped(PersistenceRecoveryReason.PRECOMMIT_RESOURCE_UNCERTAIN)
+    }
+
+    @Test
+    fun Phase2_C05_fence_refuses_every_entry_including_normally_noop_or_invalid_inputs() {
+        for (reason in PersistenceRecoveryReason.values()) {
+            val s = Session()
+            val failure = PersistenceRecoveryRequiredException(reason, java.io.IOException("uncertain"))
+            s.store.failure = failure
+            assertSame(failure, assertThrows(PersistenceRecoveryRequiredException::class.java) { s.controller.remove("a") })
+            s.store.failure = null
+            s.nextId = "" // A fenced call must not even generate/validate this id.
+            assertFenced(s)
+            assertEquals(0, s.generated)
+            assertEquals(1, s.store.attempted.size)
+            assertEquals(OLD, s.controller.reminders)
+        }
+    }
+
+    @Test
+    fun Phase2_C06_healthy_noops_retain_exact_return_semantics() {
+        val s = Session()
+        val c = s.controller
+        c.create("")
+        c.create(" \t\n ")
+        c.remove("missing")
+        assertEquals(false, c.edit("missing", "new"))
+        assertEquals(false, c.edit("a", "  "))
+        assertEquals(true, c.edit("a", " First "))
+        assertEquals(false, c.setDone("missing", true))
+        assertEquals(true, c.setDone("a", false))
+        assertEquals(false, c.setTime("missing", LocalDateTime.of(2026, 1, 1, 1, 1, 1)))
+        assertEquals(true, c.setTime("a", null))
+        assertEquals(true, c.setTime("b", TIME))
+        assertEquals(0, s.generated)
+        assertEquals(emptyList<List<Reminder>>(), s.store.attempted)
+        assertEquals(OLD, c.reminders)
+        assertEquals(false, c.recoveryRequired)
+    }
+
+    @Test
+    fun Phase2_C07_validation_order_and_generated_id_contract() {
+        val s = Session()
+        val invalid = LocalDateTime.of(2026, 1, 1, 1, 1, 1)
+        assertEquals(false, s.controller.setTime("missing", invalid))
+        assertThrows(IllegalArgumentException::class.java) { s.controller.setTime("a", invalid) }
+        assertThrows(IllegalArgumentException::class.java) { s.controller.setTime("a", LocalDateTime.of(10000, 1, 1, 1, 1)) }
+        assertEquals(0, s.generated)
+        for (id in listOf("", "a\tb", "a\rb", "a\nb", "a")) {
+            s.nextId = id
+            assertThrows(IllegalArgumentException::class.java) { s.controller.create("valid text") }
+            assertEquals(0, s.store.attempted.size)
+            assertEquals(OLD, s.controller.reminders)
+        }
+        assertEquals(5, s.generated)
+        assertEquals(false, s.controller.recoveryRequired)
+        s.nextId = "new"
+        s.controller.create("Third")
+        assertEquals(6, s.generated)
+        assertEquals(listOf(OLD + Reminder("new", "Third")), s.store.attempted)
+        assertEquals(OLD + Reminder("new", "Third"), s.controller.reminders)
+    }
+
+    @Test
+    fun Phase2_C08_reentrant_mutation_refused_while_old_state_is_readable() {
+        for (mutation in effective()) {
+            val s = Session()
+            s.store.callback = { candidate ->
+                assertEquals(OLD, s.controller.reminders)
+                assertEquals(mutation.expected, candidate)
+                val generated = s.generated
+                for (entry in allEntries()) {
+                    assertThrows(IllegalStateException::class.java) { entry(s.controller) }
+                    assertEquals(1, s.store.attempted.size)
+                    assertEquals(generated, s.generated)
+                    assertEquals(OLD, s.controller.reminders)
+                    assertEquals(false, s.controller.recoveryRequired)
+                }
+            }
+            assertEquals(mutation.expectedReturn, mutation.apply(s.controller))
+            assertEquals(listOf(mutation.expected), s.store.attempted)
+            assertEquals(mutation.expected, s.controller.reminders)
+            assertEquals(mutation.ids, s.generated)
+            assertEquals(false, s.controller.recoveryRequired)
+        }
+    }
+
+    @Test
+    fun Phase2_C09_fatal_error_is_rethrown_without_publish_and_fences_if_alive() {
+        for (mutation in effective()) {
+            val s = Session()
+            observeOld(s, mutation)
+            val fatal = AssertionError("controlled publication error")
+            s.store.failure = fatal
+            assertSame(fatal, assertThrows(AssertionError::class.java) { mutation.apply(s.controller) })
+            assertEquals(OLD, s.controller.reminders)
+            assertEquals(listOf(mutation.expected), s.store.attempted)
+            assertEquals(true, s.controller.recoveryRequired)
+            assertFenced(s)
+        }
+    }
+}
