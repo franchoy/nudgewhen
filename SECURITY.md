@@ -7,7 +7,7 @@ NudgeWhen is in an early experimental stage. This document explains how to repor
 NudgeWhen is an early experimental project. The current and historical release states are:
 
 - [v0.1.5](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5) is the latest published experimental source release, with local reminders and persistence. Earlier releases remain historical evidence.
-- v0.1.6 — Reliable Local Persistence — is the active release definition on `release/v0.1.6`; its Phase 0 documentary closure candidate designates `1 Complete / 7 Planned`. Formal Phase 0 acceptance requires separate maintainer adoption after exact-head closure qualification; Phase 1 remains unauthorized. No new implementation or release is claimed.
+- v0.1.6 — Reliable Local Persistence — is the active release definition on `release/v0.1.6`; Phase 0 is formally Complete and its bootstrap exception is permanently terminated. The adopted Phase 1 architecture documentary candidate designates `2 Complete / 6 Planned` conditional on qualified landing and separate formal Phase 1 acceptance; Phase 2 is not authorized. No new implementation or release is claimed.
 - The current save mechanism is not crash-safe atomic replacement. The released application must not be relied on as the sole copy of critical reminders.
 - Android source, local validation and CI exist. No production-readiness, stability, security or general compatibility guarantee is made.
 - This document does not create a production support promise. There is no supported-version matrix at this stage. Supported-version guidance will be added when a releasable production-oriented version exists.

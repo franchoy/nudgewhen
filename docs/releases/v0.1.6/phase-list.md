@@ -1,8 +1,8 @@
 # Phase List — NudgeWhen v0.1.6
 
-**Document status:** Phase 0 documentary closure candidate — Phases 0 through 0 complete; 1 Complete / 7 Planned. Formal acceptance requires separate maintainer adoption after exact-head closure qualification. Phase 1 remains unauthorized.
+**Document status:** Phase 1 architecture documentary closure candidate — Phases 0 through 1 complete; 2 Complete / 6 Planned. Phase 0 is formally Complete; the Phase 1 architecture is owner-adopted. Formal Phase 1 completion requires qualified landing and separate maintainer acceptance. Phase 2 is not authorized.
 
-The active charter is [release-charter.md](release-charter.md). Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. The D0 route is PARKED and all operational holds remain.
+The active charter is [release-charter.md](release-charter.md). Phase 0 was formally accepted on 2026-12-21 and its bootstrap exception is permanently terminated. The [owner-adopted Phase 1 architecture and proof matrix](reliable-persistence-architecture.md) are recorded in this successor candidate. Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. The D0 route is PARKED and all operational holds remain.
 
 ## Phase 0 — Release Definition & Bootstrap
 
@@ -26,7 +26,7 @@ Approve exact architecture and test matrix, including pre-commit failure, target
 
 ### Status
 
-Planned
+Complete
 
 ## Phase 2 — Reliable Save Implementation & JVM Proof
 

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-**Document status:** Accepted stable repository governance; v0.1.6 — Reliable Local Persistence — Phase 0 documentary closure candidate (1 Complete / 7 Planned). Formal Phase 0 acceptance and bootstrap-exception termination require separate maintainer acceptance after exact-head closure qualification. Phase 1 remains unauthorized. v0.1.5 is released and closed; see its [published release record](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5). The [predecessor snapshot](https://github.com/franchoy/nudgewhen/blob/18e04dcac9be705ca99757242baafd8be9472876/AGENTS.md) retains the original historical wording.
+**Document status:** Accepted stable repository governance; v0.1.6 — Reliable Local Persistence — Phase 1 architecture documentary closure candidate (2 Complete / 6 Planned). Phase 0 is formally Complete and its bootstrap exception is permanently TERMINATED. The Phase 1 architecture decision is owner-adopted; formal Phase 1 completion requires qualified landing and separate maintainer acceptance. Phase 2 is not authorized. v0.1.5 is released and closed; see its [published release record](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5). The [predecessor snapshot](https://github.com/franchoy/nudgewhen/blob/18e04dcac9be705ca99757242baafd8be9472876/AGENTS.md) retains the original historical wording.
 
 ## Purpose and scope
 
@@ -276,16 +276,17 @@ Category D items cannot be authorized by a normal maintainer turn. A change to C
 - **Active branch:** `release/v0.1.6`
 - **Active release charter:** `docs/releases/v0.1.6/release-charter.md`
 - **Active phase list:** `docs/releases/v0.1.6/phase-list.md`
-- **Current lifecycle state:** Phase 0 documentary closure candidate; Phase 0 `Complete`, Phases 1–7 `Planned`; `1 Complete / 7 Planned`. These are proposed synchronized statuses, not formal Phase 0 acceptance. Phase 1 is not started or authorized.
-- **Release state:** `PHASE_0_CLOSURE_CANDIDATE_AWAITING_ACCEPTANCE`
+- **Current lifecycle state:** Phase 0 formally `Complete`; Phase 1 architecture owner-adopted, formal completion not yet established. This Phase 1 documentary candidate designates Phases 0–1 `Complete` and Phases 2–7 `Planned` (`2 Complete / 6 Planned`) conditional on qualified landing and separate formal acceptance. The formal model remains `1 Complete / 7 Planned`; Phase 2 is not authorized.
+- **Release state:** `PHASE_1_ARCHITECTURE_CLOSURE_CANDIDATE_AWAITING_ACCEPTANCE`
 - **Merged / tagged / published:** `NO / NO / NO` for v0.1.6.
 - **Product scope:** `["reminders", "persistence"]`.
-- **Persistence-format constraint:** NWR3 bytes and NWR1/NWR2 backward loading, lazy migration and write-free no-ops are retained. The reliable-save mechanism and commit/recovery semantics require Phase 1 acceptance.
+- **Persistence-format constraint:** NWR3 bytes and NWR1/NWR2 backward loading, lazy migration and write-free no-ops are retained. The adopted [reliable persistence architecture](docs/releases/v0.1.6/reliable-persistence-architecture.md) selects exclusive private same-directory staging, complete channel writing, file force, established close and one atomic namespace replacement, with a recovery-required fence after uncertain outcomes. No non-atomic fallback or universal power-loss guarantee; implementation remains separately authorized.
 - **Current committed Android identity:** `versionCode 6 / versionName 0.1.5`. Target `7 / 0.1.6` is future Phase 5 alignment.
 - **Latest published release:** `v0.1.5`; its eight phases are accepted, main `18e04dcac9be705ca99757242baafd8be9472876`, published 2026-12-07. The [release record](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5) supersedes pending-status wording in the immutable predecessor snapshot.
 - **Provider policy:** existing committed harness and recorded provider strategy unchanged; no new live provider or model evidence.
 - **Maintenance separation:** D0 PARKED / TERMINAL NONPASS, D1 HELD, all other STOPs, consumed and retired authorizations and operational holds preserved. No formal closure of the entire maintenance window is claimed.
-- **Phase 0 bridge:** `V0_1_6_PHASE_0_BOOTSTRAP_EXCEPTION_001` was separately adopted for the bounded bootstrap; it remains in force until explicit formal closure acceptance. For separately exact-path-authorized Phase 0 tasks, it substitutes only the inherited stale branch predicate with `release/v0.1.6`. All exact HEAD, working-tree, privacy, hard-stop, evidence and Category C rules remain. It grants no independent mutation, validation, staging, commit, push or network permission; branch creation is not its termination. Terminate by explicit maintainer acceptance after synchronized documents, correct branch, independent review and required exact-head qualification; no reuse after termination.
+- **Phase 0 bridge:** `V0_1_6_PHASE_0_BOOTSTRAP_EXCEPTION_001` is permanently `TERMINATED` by explicit maintainer acceptance on 2026-12-21. It historically substituted only the inherited stale branch predicate for separately scoped Phase 0 tasks. It never waived exact HEAD, working-tree, privacy, hard-stop, evidence or Category C rules or granted independent action authority. Never reuse or reactivate it.
+- **v0.1.6 Phase 0 accepted closure:** commit `88f15ae43eb4f854d1124de3a4d0a20e8208d929`; local 245/OK and clean validator 41/0/0, `release_gate=SATISFIED`; hosted CI run `50856542225` attempt 1 / validate job `156966885519` / success. Both bootstrap and closure native transactions are terminal `LANDED / S10_LANDED`, never reuse. Owner acceptance record SHA-256 `e314fcfd7f57a91f76405f44d46024d7d5aa41ffb326843e33f00cf60473047b`; nine protected ledger identities and all nineteen existing repository ledgers remain preserved. See [EXP-0100](docs/agentic-development/experiments/EXP-0100.md) for the architecture study and decision evidence.
 
 ### Historical record boundary
 

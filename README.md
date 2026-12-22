@@ -4,7 +4,7 @@ NudgeWhen is an early-stage experimental open-source project exploring a voice-f
 
 ## Project status
 
-NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. The release-definition bootstrap has landed and passed exact-head local validation and hosted CI. The documentary closure candidate designates Phase 0 `Complete` and Phases 1–7 `Planned` (`1 Complete / 7 Planned`); formal Phase 0 acceptance and bridge termination require separate maintainer acceptance after exact-head closure qualification. Phase 1 remains unauthorized. No v0.1.6 product implementation or release is claimed.
+NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. Phase 0 is formally Complete following exact-head qualification and terminal closure landing; its bootstrap exception is permanently terminated. The Phase 1 architecture decision is owner-adopted. This documentary candidate designates Phases 0–1 `Complete` and Phases 2–7 `Planned` (`2 Complete / 6 Planned`) conditional on qualified landing and separate formal Phase 1 acceptance. The formal model remains `1 Complete / 7 Planned`; Phase 2 is not authorized. No v0.1.6 product implementation or release is claimed.
 
 The latest published release is [v0.1.5 — Set Reminder Time](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5), published on 2026-12-07. All eight v0.1.5 lifecycle phases are accepted. Merged main: `18e04dcac9be705ca99757242baafd8be9472876`. Android artifact identity remains `6 / 0.1.5`; the v0.1.6 target `7 / 0.1.6` is future alignment only.
 
@@ -32,11 +32,11 @@ The repository retains the [experiment protocol](docs/agentic-development/experi
 
 ## Current release train
 
-The single product promise for v0.1.6 is preservation of the last committed reminder list across failed or interrupted pre-commit saves, within the defined failure boundary. NWR3 and legacy loading remain unchanged. Phase 1 will select the save mechanism and define its commit point, stale-file handling and uncertain post-commit outcomes. No silent non-atomic fallback or universal crash-safety claim is permitted.
+The single product promise for v0.1.6 is preservation of the last committed reminder list across failed or interrupted pre-commit saves, within the defined failure boundary. NWR3 and legacy loading remain unchanged. The adopted Phase 1 architecture selects exclusive private same-directory staging, complete channel writing, explicit file synchronization and established close, followed by one atomic namespace replacement. The actual replacement is the commit point; unconfirmed close or an unacknowledged move fences further writes until fresh-process recovery. No silent non-atomic fallback or universal crash-safety claim is permitted.
 
 The unfinished post-v0.1.5 maintenance work is explicitly separated from product development. D0 is PARKED after terminal NONPASS; D1 and all other operational holds remain unchanged. The maintenance window is not declared complete. No consumed authorization is reopened. Dependency upgrades are deferred.
 
-See the [active charter](docs/releases/v0.1.6/release-charter.md) and [phase list](docs/releases/v0.1.6/phase-list.md).
+See the [active charter](docs/releases/v0.1.6/release-charter.md), [phase list](docs/releases/v0.1.6/phase-list.md) and [adopted reliable persistence architecture](docs/releases/v0.1.6/reliable-persistence-architecture.md).
 
 
 ## Reproducible local build
