@@ -1,6 +1,6 @@
 # Release Charter — NudgeWhen v0.1.6
 
-**Document status:** Phase 1 architecture documentary closure candidate — Phases 0 through 1 complete; 2 Complete / 6 Planned. Phase 0 is formally Complete; the Phase 1 architecture is owner-adopted. Formal Phase 1 completion requires qualified landing and separate maintainer acceptance. Phase 2 is not authorized.
+**Document status:** Phase 2 documentary closure candidate — Phases 0 through 2 complete; 3 Complete / 5 Planned. Phases 0 and 1 are formally Complete; Phase 2 implementation is landed and qualified. Formal Phase 2 completion requires qualified documentary landing and separate maintainer acceptance. The formal model remains 2 Complete / 6 Planned. Phase 3 is not authorized.
 
 ## Release identity
 
@@ -14,14 +14,14 @@
 
 ## Single product promise
 
-Preserve the last committed local reminder list against failed or interrupted pre-commit saves, while retaining existing reminder operations, complete record content and persistence compatibility. This promise is a bounded target, not an implemented guarantee at Phase 1.
+Preserve the last committed local reminder list against failed or interrupted pre-commit saves, while retaining existing reminder operations, complete record content and persistence compatibility. Phase 2 implements and qualifies the mechanism within adopted JVM fixture boundaries; the release promise remains bounded and depends on later compatibility/recovery, integration and actual device/provider proof.
 
 ## Goals
 
 - Establish a reliable-save mechanism with an explicit commit point and defined pre-commit, commit and uncertain post-commit outcomes.
 - Retain the NWR3 on-disk representation and byte-compatible serialization for accepted data; retain NWR1/NWR2 backward loading and lazy migration. Do not rewrite on load or on existing controller no-op paths.
 - On a known pre-commit failure, preserve the previous committed bytes, or preserve absence when the target did not exist. Do not silently publish an incomplete list after interrupted staging.
-- Define safe handling of stale staging material, failed synchronization, unsupported atomic replacement and ambiguous outcomes. Never silently fall back to a non-atomic overwrite. The Phase 1 mechanism decision is owner-adopted; implementation remains separately authorized.
+- Define safe handling of stale staging material, failed synchronization, unsupported atomic replacement and ambiguous outcomes. Never silently fall back to a non-atomic overwrite. The Phase 1 mechanism decision is owner-adopted and the Phase 2 implementation is landed with bounded JVM proof.
 - Preserve reminder identity, ordering, text, done state, optional time, all existing behavior and the controller's publish-after-save semantics. If publication acknowledgement is uncertain, the adopted architecture requires a recovery-required write fence rather than falsely promising rollback.
 - Preserve existing deterministic tests, including the 100 persistence tests in the released source. Add focused fault-injection and compatibility tests; qualify the actual Android path on a bounded device. No blanket power-loss, crash-safety or multi-device claim without evidence.
 
@@ -38,11 +38,11 @@ The closed allowed capability set remains `["reminders", "persistence"]`. The ma
 
 ## Architecture boundary
 
-The maintainer adopted the [reliable persistence architecture](reliable-persistence-architecture.md) and its 63-obligation proof matrix after the Phase 1 comparison of same-directory staged replacement and platform-supported alternatives. The selected mechanism uses exclusive private same-directory staging, complete channel writing, explicit file synchronization and established channel closure, followed by exactly one atomic namespace replacement. Actual replacement is the commit point; unconfirmed close or an unacknowledged move requires a sticky recovery-required write fence and fresh-process strict canonical loading. Existing-target replacement must be qualified on the actual provider; no non-atomic fallback or universal power-loss guarantee. The adopted contract freezes the failure, ownership, concurrency and resource boundaries. It does not authorize implementation or dependencies. The release preserves NWR3; the architecture decision concerns save publication, not a new wire format.
+The maintainer adopted the [reliable persistence architecture](reliable-persistence-architecture.md) and its 63-obligation proof matrix after the Phase 1 comparison of same-directory staged replacement and platform-supported alternatives. The landed Phase 2 implementation uses exclusive private same-directory staging, complete channel writing, explicit file synchronization and established channel closure, followed by exactly one atomic namespace replacement. Actual replacement is the commit point; unconfirmed close or an unacknowledged move requires a sticky recovery-required write fence and fresh-process strict canonical loading. Existing-target replacement must be qualified on the actual provider; no non-atomic fallback or universal power-loss guarantee. The adopted contract freezes the failure, ownership, concurrency and resource boundaries. The architecture itself grants no implementation or dependency authority. Phase 2 is JVM-qualified; Phase 3 recovery, Phase 4 integration and Phase 5 device qualification remain held. The release preserves NWR3; the architecture decision concerns save publication, not a new wire format.
 
 ## Phase model
 
-The [phase list](phase-list.md) and `scripts/release_contract.json` define Phases 0 through 7. Phase 0 is formally `Complete`; the Phase 1 architecture is owner-adopted. This documentary candidate designates Phases 0–1 `Complete` and Phases 2–7 `Planned` (`2 Complete / 6 Planned`); formal Phase 1 completion requires qualified landing and separate maintainer acceptance. The formal model remains `1 Complete / 7 Planned` until that acceptance. The accepted bootstrap landing is recorded in [EXP-0099](../../agentic-development/experiments/EXP-0099.md); Phase 0 formal acceptance and the Phase 1 study and decision are reconciled in [EXP-0100](../../agentic-development/experiments/EXP-0100.md). Phase 2 is not authorized.
+The [phase list](phase-list.md) and `scripts/release_contract.json` define Phases 0 through 7. Phases 0 and 1 are formally `Complete`; Phase 2 implementation is landed and qualified. This documentary candidate designates Phases 0–2 `Complete` and Phases 3–7 `Planned` (`3 Complete / 5 Planned`) conditional on qualified documentary landing and separate formal Phase 2 acceptance. The formal model remains `2 Complete / 6 Planned`; Phase 3 is not authorized. The accepted bootstrap landing is recorded in [EXP-0099](../../agentic-development/experiments/EXP-0099.md); Phase 0 formal acceptance and the Phase 1 study and decision are reconciled in [EXP-0100](../../agentic-development/experiments/EXP-0100.md). Phase 1 was formally accepted on 2026-12-22. [EXP-0101](../../agentic-development/experiments/EXP-0101.md) records the landed Phase 2 implementation and the separate documentary closure boundary.
 
 ## Bootstrap and repository boundaries
 

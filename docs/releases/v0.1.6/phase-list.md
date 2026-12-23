@@ -1,8 +1,8 @@
 # Phase List — NudgeWhen v0.1.6
 
-**Document status:** Phase 1 architecture documentary closure candidate — Phases 0 through 1 complete; 2 Complete / 6 Planned. Phase 0 is formally Complete; the Phase 1 architecture is owner-adopted. Formal Phase 1 completion requires qualified landing and separate maintainer acceptance. Phase 2 is not authorized.
+**Document status:** Phase 2 documentary closure candidate — Phases 0 through 2 complete; 3 Complete / 5 Planned. Phases 0 and 1 are formally Complete; Phase 2 implementation is landed and qualified. Formal Phase 2 completion requires qualified documentary landing and separate maintainer acceptance. The formal model remains 2 Complete / 6 Planned. Phase 3 is not authorized.
 
-The active charter is [release-charter.md](release-charter.md). Phase 0 was formally accepted on 2026-12-21 and its bootstrap exception is permanently terminated. The [owner-adopted Phase 1 architecture and proof matrix](reliable-persistence-architecture.md) are recorded in this successor candidate. Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. The D0 route is PARKED and all operational holds remain.
+The active charter is [release-charter.md](release-charter.md). Phase 0 was formally accepted on 2026-12-21 and its bootstrap exception is permanently terminated. Phase 1 was formally accepted on 2026-12-22; the [owner-adopted architecture and proof matrix](reliable-persistence-architecture.md) are preserved at their historical checkpoint. The Phase 2 implementation is landed and qualified; [EXP-0101](../../agentic-development/experiments/EXP-0101.md) records its evidence. Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. Phase 3 is not authorized. The D0 route is PARKED and all operational holds remain.
 
 ## Phase 0 — Release Definition & Bootstrap
 
@@ -38,7 +38,7 @@ All affected and existing JVM tests pass; prove commit-point semantics, no non-a
 
 ### Status
 
-Planned
+Complete
 
 ## Phase 3 — Persistence Compatibility & Recovery Proof
 

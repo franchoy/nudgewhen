@@ -4,7 +4,7 @@ NudgeWhen is an early-stage experimental open-source project exploring a voice-f
 
 ## Project status
 
-NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. Phase 0 is formally Complete following exact-head qualification and terminal closure landing; its bootstrap exception is permanently terminated. The Phase 1 architecture decision is owner-adopted. This documentary candidate designates Phases 0–1 `Complete` and Phases 2–7 `Planned` (`2 Complete / 6 Planned`) conditional on qualified landing and separate formal Phase 1 acceptance. The formal model remains `1 Complete / 7 Planned`; Phase 2 is not authorized. No v0.1.6 product implementation or release is claimed.
+NudgeWhen is currently in the `v0.1.6` release train — **Reliable Local Persistence**. The current active branch is `release/v0.1.6`. Phases 0 and 1 are formally `Complete`; Phase 2 implementation is landed and qualified. This documentary candidate designates Phases 0–2 `Complete` and Phases 3–7 `Planned` (`3 Complete / 5 Planned`) conditional on qualified documentary landing and separate formal Phase 2 acceptance. The formal model remains `2 Complete / 6 Planned`; Phase 3 is not authorized. The Phase 0 bootstrap exception is permanently terminated. The [Phase 2 implementation](https://github.com/franchoy/nudgewhen/commit/50ae831628ab98e54ca639deb755b151f541b5f5) has passed exact-head CI and landed on the release branch, not as a GitHub Release.
 
 The latest published release is [v0.1.5 — Set Reminder Time](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5), published on 2026-12-07. All eight v0.1.5 lifecycle phases are accepted. Merged main: `18e04dcac9be705ca99757242baafd8be9472876`. Android artifact identity remains `6 / 0.1.5`; the v0.1.6 target `7 / 0.1.6` is future alignment only.
 
@@ -13,9 +13,9 @@ The published release record supersedes pending-state assertions in the immutabl
 ## What exists now
 
 - Local textual reminder creation, listing, editing, permanent removal, done state, optional local date/time, and startup restoration.
-- NWR3 storage with NWR1/NWR2 backward loading and lazy same-file migration. No-op operations do not write. The current store overwrites the live file; interrupted or failed writes are not guaranteed to preserve its previous bytes.
+- NWR3 storage with retained NWR1/NWR2 backward loading, lazy same-file migration and write-free no-ops. On the active release branch, Phase 2 replaces live-file overwrite with exclusive private same-directory staging, complete channel writing, explicit file synchronization and established close, followed by one atomic namespace replacement. Uncertain close or move fences further writes; no non-atomic fallback. JVM evidence is bounded; dedicated compatibility/recovery and actual Android provider proof remain later phases.
 - Kotlin, Jetpack Compose, one app module and one launcher activity; Gradle 9.6.1, AGP 9.4.1, compile SDK 37, target SDK 36, minimum SDK 26.
-- [Local validation](docs/local-validation.md), JVM tests, GitHub Actions CI and the bounded OpenCode governance harness. Retained v0.1.5 final Python regression: 245/OK; definitive clean validator: 41/0/0, gate satisfied. These are historical results, not v0.1.6 tests.
+- [Local validation](docs/local-validation.md), JVM tests, GitHub Actions CI and the bounded OpenCode governance harness. Retained v0.1.5 final Python regression: 245/OK; definitive clean validator: 41/0/0, gate satisfied. Phase 2 v0.1.6 implementation evidence: 236 JVM tests passed (200 retained, 36 new), 35 bounded storage/controller obligations, 245 Python tests / OK and clean R1 validator 41/0/0, gate SATISFIED; [exact-head CI](https://github.com/franchoy/nudgewhen/actions/runs/51171237071) success. See [EXP-0101](docs/agentic-development/experiments/EXP-0101.md).
 - Accepted physical-device evidence is limited to one Android 13 device. The published release is experimental source, not a production installer.
 
 ## What still does not exist
@@ -24,7 +24,7 @@ Automatic time notifications, alarms, recurrence, background scheduling, voice c
 
 ## Long-term design intentions
 
-Voice-first capture, local-first processing and context-triggered reminders remain goals. The next bounded step is reliable local persistence before introducing notification scheduling.
+Voice-first capture, local-first processing and context-triggered reminders remain goals. The next bounded step after formal Phase 2 closure is Phase 3 persistence compatibility and recovery proof, subject to separate authorization.
 
 ## Agentic-development experiment
 
@@ -32,7 +32,7 @@ The repository retains the [experiment protocol](docs/agentic-development/experi
 
 ## Current release train
 
-The single product promise for v0.1.6 is preservation of the last committed reminder list across failed or interrupted pre-commit saves, within the defined failure boundary. NWR3 and legacy loading remain unchanged. The adopted Phase 1 architecture selects exclusive private same-directory staging, complete channel writing, explicit file synchronization and established close, followed by one atomic namespace replacement. The actual replacement is the commit point; unconfirmed close or an unacknowledged move fences further writes until fresh-process recovery. No silent non-atomic fallback or universal crash-safety claim is permitted.
+The single product promise for v0.1.6 is preservation of the last committed reminder list across failed or interrupted pre-commit saves, within the defined failure boundary. The landed Phase 2 implementation follows the adopted mechanism of exclusive private same-directory staging, complete channel writing, explicit file synchronization and established close, followed by one atomic namespace replacement. Actual replacement is the commit point; unconfirmed close or an unacknowledged move requires a recovery-required write fence and fresh authoritative canonical loading. The codec remains unchanged. This is JVM-qualified within the adopted Phase 2 fixtures, not a general crash, power-loss, provider or device guarantee. Phase 3 compatibility/recovery, Phase 4 integration and Phase 5 device qualification remain held.
 
 The unfinished post-v0.1.5 maintenance work is explicitly separated from product development. D0 is PARKED after terminal NONPASS; D1 and all other operational holds remain unchanged. The maintenance window is not declared complete. No consumed authorization is reopened. Dependency upgrades are deferred.
 

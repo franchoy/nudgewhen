@@ -7,7 +7,7 @@ Thank you for your interest in NudgeWhen. This document explains how to contribu
 NudgeWhen is an early-stage experimental open-source Android project. At this phase:
 
 - The latest published release is [v0.1.5](https://github.com/franchoy/nudgewhen/releases/tag/v0.1.5); v0.1.0 through v0.1.5 release documents are retained as history.
-- The active release definition is `v0.1.6`, on `release/v0.1.6`, with Phase 0 formally Complete and its bootstrap exception permanently terminated. The owner-adopted Phase 1 architecture documentary candidate designates `2 Complete / 6 Planned` conditional on qualified landing and separate formal Phase 1 acceptance. Phase 2 is not authorized.
+- The active release definition is `v0.1.6`, on `release/v0.1.6`. Phases 0 and 1 are formally `Complete`; Phase 2 implementation is landed and qualified. This documentary candidate designates Phases 0–2 `Complete` and Phases 3–7 `Planned` (`3 Complete / 5 Planned`) conditional on qualified documentary landing and separate formal Phase 2 acceptance. The formal model remains `2 Complete / 6 Planned`; Phase 3 is not authorized. The Phase 0 bootstrap exception is permanently terminated.
 - The repository contains Android source, Gradle build files, a manifest and resources, documentation, agentic-workflow experiment records, and community-health files.
 - A single maintainer reviews contributions.
 - There is no production-readiness or support guarantee; this is experimental software.
