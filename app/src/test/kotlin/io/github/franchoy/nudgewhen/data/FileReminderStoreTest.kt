@@ -2503,3 +2503,841 @@ class ReliableFileReminderStorePhase2Test {
         }
     }
 }
+
+// Phase 3: deterministic recovery fixtures. The entire Phase 2 test body above is unchanged.
+class ReliablePersistencePhase3Test {
+    private companion object {
+        val MODE = setOf(P2Permission.OWNER_READ, P2Permission.OWNER_WRITE)
+        val NEW_TIME = LocalDateTime.of(2027, 2, 3, 4, 5)
+        val OLD_TIME = LocalDateTime.of(2026, 1, 2, 3, 4)
+        val INVALID_TIME = LocalDateTime.of(2027, 2, 3, 4, 5, 1)
+        val B = Reminder("b", "Café\t\r\n")
+        val MORE = Reminder("c", "More")
+        val NEW = listOf(Reminder("b", "New", done = true), MORE.copy(time = NEW_TIME))
+        val EDGE = listOf(
+            Reminder("min", "Old", time = LocalDateTime.of(1, 1, 1, 0, 0)),
+            Reminder("max", "Café\t\r\n", done = true, time = LocalDateTime.of(9999, 12, 31, 23, 59)),
+            Reminder("leap", "More", time = LocalDateTime.of(2024, 2, 29, 9, 30)),
+        )
+        // Literal byte oracles, independent of production serialization.
+        val WIRES = mapOf(
+            "A_create_EXPECTED" to "NWR3\nc\tTW9yZQ==\t0\t-",
+            "E" to "NWR3",
+            "EDGE" to "NWR3\nmin\tT2xk\t0\t0001-01-01T00:00\nmax\tQ2Fmw6kJDQo=\t1\t9999-12-31T23:59\nleap\tTW9yZQ==\t0\t2024-02-29T09:30",
+            "INVALID_EMPTY" to "",
+            "INVALID_HEADER" to "NWR4\na\tT2xk\t0\t-",
+            "INVALID_L1" to "NWR1\na\tT2xk\nb\t!",
+            "INVALID_L2" to "NWR2\na\tT2xk\t1\nb\tQ2Fmw6kJDQo=\t2",
+            "INVALID_L3" to "NWR3\na\tT2xk\t1\t2026-01-02T03:04\nb\tQ2Fmw6kJDQo=\t0\t2025-02-29T00:00",
+            "L1" to "NWR1\na\tT2xk\nb\tQ2Fmw6kJDQo=",
+            "L1_create_EXPECTED" to "NWR3\na\tT2xk\t0\t-\nb\tQ2Fmw6kJDQo=\t0\t-\nc\tTW9yZQ==\t0\t-",
+            "L1_edit_EXPECTED" to "NWR3\na\tTmV3\t0\t-\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L1_remove_EXPECTED" to "NWR3\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L1_setDone_EXPECTED" to "NWR3\na\tT2xk\t1\t-\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L1_setTime_EXPECTED" to "NWR3\na\tT2xk\t0\t2027-02-03T04:05\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L2" to "NWR2\na\tT2xk\t1\nb\tQ2Fmw6kJDQo=\t0",
+            "L2_create_EXPECTED" to "NWR3\na\tT2xk\t1\t-\nb\tQ2Fmw6kJDQo=\t0\t-\nc\tTW9yZQ==\t0\t-",
+            "L2_edit_EXPECTED" to "NWR3\na\tTmV3\t1\t-\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L2_remove_EXPECTED" to "NWR3\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L2_setDone_EXPECTED" to "NWR3\na\tT2xk\t0\t-\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L2_setTime_EXPECTED" to "NWR3\na\tT2xk\t1\t2027-02-03T04:05\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L3" to "NWR3\na\tT2xk\t1\t2026-01-02T03:04\nb\tQ2Fmw6kJDQo=\t0\t-",
+            "L3_create_EXPECTED" to "NWR3\na\tT2xk\t1\t2026-01-02T03:04\nb\tQ2Fmw6kJDQo=\t0\t-\nc\tTW9yZQ==\t0\t-",
+            "MALFORMED" to "NWR3\na\tT2xk\t2\t-",
+            "N" to "NWR3\nb\tTmV3\t1\t-\nc\tTW9yZQ==\t0\t2027-02-03T04:05",
+            "PARTIAL" to "NWR3\nb\tTmV3\t1\t-\nc\tTW9",
+        )
+    }
+
+    private fun wire(name: String): ByteArray = WIRES.getValue(name).toByteArray(Charsets.UTF_8)
+
+    private fun model(name: String): List<Reminder> = when (name) {
+        "A", "E" -> emptyList()
+        "L1" -> listOf(Reminder("a", "Old"), B)
+        "L2" -> listOf(Reminder("a", "Old", done = true), B)
+        "L3" -> listOf(Reminder("a", "Old", done = true, time = OLD_TIME), B)
+        "N" -> NEW
+        "EDGE" -> EDGE
+        else -> error("Unknown semantic oracle: $name")
+    }
+
+    // All operations are delegated to the accepted real default adapter except at
+    // the specifically armed fault boundary. Oracle file reads are separate.
+    private class TraceIo(val parent: P2Path, val canonical: P2Path, val stage: P2Path) : ReminderFileIo {
+        val events = mutableListOf<String>()
+        val faults = mutableMapOf<String, Exception>()
+        var before: (String) -> Unit = {}
+        var afterMove: () -> Unit = {}
+        var alterAttributes: (P2Path, P2Attributes) -> P2Attributes = { _, actual -> actual }
+        var maxWrite = Int.MAX_VALUE
+        var writeCalls = 0
+        var written = 0
+        var forced = false
+        var closed = false
+        var moved = false
+
+        fun reset() {
+            events.clear()
+            faults.clear()
+            before = {}
+            afterMove = {}
+            alterAttributes = { _, actual -> actual }
+            maxWrite = Int.MAX_VALUE
+            writeCalls = 0
+            written = 0
+            forced = false
+            closed = false
+            moved = false
+        }
+
+        private fun event(name: String) {
+            assertFalse("I/O after actual move: $name", moved)
+            events.add(name)
+            before(name)
+            faults[name]?.let { throw it }
+        }
+
+        private fun label(path: P2Path): String = when (path) {
+            parent -> "parent"
+            canonical -> "canonical"
+            stage -> "stage"
+            else -> throw AssertionError("Unexpected persistence path: $path")
+        }
+
+        override fun resolveParent(path: P2Path): P2Path {
+            assertEquals(parent, path)
+            event("resolve")
+            return NioReminderFileIo.resolveParent(path)
+        }
+        override fun attributes(path: P2Path): P2Attributes {
+            event("attributes:${label(path)}")
+            return alterAttributes(path, NioReminderFileIo.attributes(path))
+        }
+        override fun checkReadable(path: P2Path, directory: Boolean) {
+            assertTrue(path == parent || path == canonical)
+            assertEquals(path == parent, directory)
+            event("access:${label(path)}")
+            NioReminderFileIo.checkReadable(path, directory)
+        }
+        override fun read(path: P2Path): ByteArray {
+            assertEquals(canonical, path)
+            event("read:canonical")
+            return NioReminderFileIo.read(path)
+        }
+        override fun sameFile(first: P2Path, second: P2Path): Boolean {
+            assertEquals(stage, first)
+            assertEquals(canonical, second)
+            event("alias")
+            return NioReminderFileIo.sameFile(first, second)
+        }
+        override fun unlink(path: P2Path) {
+            assertEquals(stage, path)
+            event("unlink")
+            NioReminderFileIo.unlink(path)
+        }
+        override fun createStage(path: P2Path, permissions: Set<P2Permission>): ReminderStageChannel {
+            assertEquals(stage, path)
+            assertEquals(MODE, permissions)
+            event("create")
+            val channel = NioReminderFileIo.createStage(path, permissions)
+            return object : ReminderStageChannel {
+                override fun write(bytes: java.nio.ByteBuffer): Int {
+                    writeCalls += 1
+                    event("write:$writeCalls")
+                    val originalLimit = bytes.limit()
+                    if (bytes.remaining() > maxWrite) bytes.limit(bytes.position() + maxWrite)
+                    try {
+                        val position = bytes.position()
+                        val n = channel.write(bytes)
+                        assertTrue(n > 0)
+                        assertEquals(n, bytes.position() - position)
+                        written += n
+                        return n
+                    } finally {
+                        bytes.limit(originalLimit)
+                    }
+                }
+                override fun force(metadata: Boolean) {
+                    assertTrue(metadata)
+                    event("force")
+                    channel.force(metadata)
+                    forced = true
+                }
+                override fun close() {
+                    // A fixture never deliberately leaks a real descriptor.
+                    channel.close()
+                    event("close")
+                    closed = true
+                }
+            }
+        }
+        override fun atomicMove(stage: P2Path, canonical: P2Path) {
+            assertEquals(this.stage, stage)
+            assertEquals(this.canonical, canonical)
+            event("move")
+            NioReminderFileIo.atomicMove(stage, canonical)
+            moved = true
+            afterMove()
+        }
+    }
+
+    private data class Metadata(
+        val regular: Boolean, val directory: Boolean, val link: Boolean, val other: Boolean,
+        val owner: java.nio.file.attribute.UserPrincipal, val group: java.nio.file.attribute.GroupPrincipal,
+        val permissions: Set<P2Permission>, val fileKey: Any?, val size: Long,
+        val modified: java.nio.file.attribute.FileTime, val accessed: java.nio.file.attribute.FileTime,
+        val created: java.nio.file.attribute.FileTime,
+    )
+
+    private fun metadata(path: P2Path): Metadata? {
+        val a = try {
+            Files.readAttributes(path, P2Attributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return null
+        }
+        return Metadata(a.isRegularFile, a.isDirectory, a.isSymbolicLink, a.isOther,
+            a.owner(), a.group(), a.permissions().toSet(), a.fileKey(), a.size(),
+            a.lastModifiedTime(), a.lastAccessTime(), a.creationTime())
+    }
+
+    private inner class Fixture(val parent: P2Path, val old: String) {
+        val canonical = parent.resolve("reminders-v1.txt")
+        val stage = parent.resolve("reminders-v1.txt.nwr-stage")
+        val io = TraceIo(parent, canonical, stage)
+        val store = FileReminderStore(canonical.toFile(), io)
+        var ids = 0
+        fun controller(): ReminderController = ReminderController(store) { ids += 1; "c" }
+        fun freshIo() = TraceIo(parent, canonical, stage)
+        fun freshStore(observer: TraceIo) = FileReminderStore(canonical.toFile(), observer)
+
+        fun assertRaw(path: P2Path, name: String) {
+            if (name == "A" || name == "absent") assertEquals(null, metadata(path))
+            else assertArrayEquals(wire(name), Files.readAllBytes(path))
+        }
+        fun stage(name: String) {
+            Files.createFile(stage, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(MODE))
+            Files.write(stage, wire(name))
+            assertEquals(MODE, Files.getPosixFilePermissions(stage))
+        }
+        fun newerStage() {
+            // Fixed distinct times, independent of timing and filesystem precision at the ms scale.
+            Files.setLastModifiedTime(canonical, java.nio.file.attribute.FileTime.fromMillis(1_600_000_000_000L))
+            Files.setLastModifiedTime(stage, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L))
+            assertTrue(Files.getLastModifiedTime(stage) > Files.getLastModifiedTime(canonical))
+        }
+    }
+
+    private fun case(id: String, old: String, stage: String = "absent", action: (Fixture) -> Unit) {
+        val parent = Files.createTempDirectory("nwr-phase3-").toRealPath()
+        try {
+            val f = Fixture(parent, old)
+            if (old != "A") Files.write(f.canonical, wire(old))
+            if (stage != "absent") f.stage(stage)
+            action(f)
+        } catch (failure: Exception) {
+            throw AssertionError("Phase 3 subcase $id", failure)
+        } catch (failure: AssertionError) {
+            throw AssertionError("Phase 3 subcase $id", failure)
+        } finally {
+            // Files.walk without FOLLOW_LINKS, confined to this test-owned root.
+            Files.walk(parent).use { paths ->
+                paths.sorted(java.util.Comparator.reverseOrder<P2Path>()).forEach { Files.delete(it) }
+            }
+        }
+        println("NUDGEWHEN_PHASE3_CASE_PASS $id")
+    }
+
+    private fun loadTrace(present: Boolean): List<String> =
+        listOf("resolve", "attributes:parent", "access:parent", "attributes:canonical") +
+            (if (present) listOf("access:canonical", "read:canonical") else emptyList())
+
+    private fun savePrefix(present: Boolean): List<String> =
+        listOf("resolve", "attributes:parent", "access:parent", "attributes:canonical") +
+            (if (present) listOf("access:canonical") else emptyList()) + "attributes:stage"
+
+    private fun assertPure(f: Fixture, name: String, observer: TraceIo = f.io, store: FileReminderStore = f.store) {
+        assertEquals(model(name), store.load())
+        assertEquals(loadTrace(name != "A"), observer.events)
+    }
+    private fun freshPure(f: Fixture, name: String) {
+        val observer = f.freshIo()
+        assertPure(f, name, observer, f.freshStore(observer))
+    }
+    private fun assertStage(f: Fixture, before: Metadata?, name: String) {
+        // Metadata comparison MUST precede the oracle's own stage read.
+        assertEquals(before, metadata(f.stage))
+        f.assertRaw(f.stage, name)
+    }
+
+    private fun assertPublication(f: Fixture, expected: String, stale: Boolean = false, actualMove: Boolean = true) {
+        val present = f.old != "A"
+        val alias = if (present) listOf("alias") else emptyList()
+        val expectedTrace = savePrefix(present) +
+            (if (stale) alias + "unlink" else emptyList()) +
+            listOf("create", "attributes:stage") + alias +
+            (1..f.io.writeCalls).map { "write:$it" } + listOf("force", "close", "move")
+        assertTrue(f.io.writeCalls > 0)
+        assertEquals(wire(expected).size, f.io.written)
+        assertTrue(f.io.forced)
+        assertTrue(f.io.closed)
+        assertEquals(actualMove, f.io.moved)
+        assertEquals(expectedTrace, f.io.events)
+    }
+
+    private fun armCommitOracle(f: Fixture, expected: String, oldState: () -> Unit = {}) {
+        f.io.before = { event ->
+            oldState()
+            if (event == "move") {
+                assertTrue(f.io.forced)
+                assertTrue(f.io.closed)
+                assertEquals(wire(expected).size, f.io.written)
+                assertEquals(MODE, Files.getPosixFilePermissions(f.stage))
+                f.assertRaw(f.canonical, f.old)
+                f.assertRaw(f.stage, expected)
+            }
+        }
+    }
+
+    private fun assertPublished(f: Fixture, expected: String, values: List<Reminder>) {
+        f.assertRaw(f.canonical, expected)
+        assertEquals(null, metadata(f.stage))
+        val observer = f.freshIo()
+        assertEquals(values, f.freshStore(observer).load())
+        assertEquals(loadTrace(true), observer.events)
+    }
+
+    private fun pureCase(id: String, old: String, stage: String, newer: Boolean = false) = case(id, old, stage) { f ->
+        if (newer) f.newerStage()
+        val before = metadata(f.stage)
+        assertPure(f, old)
+        assertStage(f, before, stage)
+        f.assertRaw(f.canonical, old)
+    }
+
+    private fun invalidCase(id: String, old: String, stage: String, controllerToo: Boolean) = case(id, old, stage) { f ->
+        val before = metadata(f.stage)
+        assertThrows(IllegalStateException::class.java) { f.store.load() }
+        assertEquals(loadTrace(true), f.io.events)
+        if (controllerToo) {
+            val observer = f.freshIo()
+            assertThrows(IllegalStateException::class.java) {
+                ReminderController(f.freshStore(observer)) { f.ids += 1; "c" }
+            }
+            assertEquals(0, f.ids)
+            assertEquals(loadTrace(true), observer.events)
+        }
+        assertStage(f, before, stage)
+        f.assertRaw(f.canonical, old)
+    }
+
+    private fun readFailureCase(id: String, old: String, boundary: String, kind: String) = case(id, old, "N") { f ->
+        val before = metadata(f.stage)
+        val failure = when (kind) {
+            "denied" -> java.nio.file.AccessDeniedException(f.canonical.toString())
+            "missing" -> java.nio.file.NoSuchFileException(f.canonical.toString())
+            "io" -> P2IoException("read boundary: $boundary")
+            else -> error("Unknown fault kind")
+        }
+        f.io.faults[boundary] = failure
+        assertTrue(assertThrows(P2IoException::class.java) { f.store.load() } === failure)
+        val full = loadTrace(true)
+        assertTrue(boundary in full)
+        assertEquals(full.take(full.indexOf(boundary) + 1), f.io.events)
+        freshPure(f, old)
+        assertStage(f, before, "N")
+        f.assertRaw(f.canonical, old)
+    }
+
+    private fun noOpCase(id: String, old: String, stage: String) = case(id, old, stage) { f ->
+        val before = metadata(f.stage)
+        val c = f.controller()
+        assertEquals(model(old), c.reminders)
+        assertEquals(loadTrace(true), f.io.events)
+        f.io.reset()
+        c.create(" \t "); assertTrue(f.io.events.isEmpty())
+        c.remove("missing"); assertTrue(f.io.events.isEmpty())
+        assertFalse(c.edit("missing", "New")); assertTrue(f.io.events.isEmpty())
+        assertFalse(c.edit("a", " \t ")); assertTrue(f.io.events.isEmpty())
+        assertTrue(c.edit("a", " Old ")); assertTrue(f.io.events.isEmpty())
+        assertFalse(c.setDone("missing", true)); assertTrue(f.io.events.isEmpty())
+        assertTrue(c.setDone("a", model(old).first().done)); assertTrue(f.io.events.isEmpty())
+        assertFalse(c.setTime("missing", INVALID_TIME)); assertTrue(f.io.events.isEmpty())
+        assertTrue(c.setTime("a", null)); assertTrue(f.io.events.isEmpty())
+        assertEquals(0, f.ids)
+        assertFalse(c.recoveryRequired)
+        assertEquals(model(old), c.reminders)
+        assertStage(f, before, stage)
+        f.assertRaw(f.canonical, old)
+    }
+
+    private fun effectiveCase(id: String, old: String, operation: String, expected: String) = case(id, old) { f ->
+        val original = model(old)
+        val c = f.controller()
+        assertEquals(original, c.reminders)
+        assertEquals(loadTrace(true), f.io.events)
+        f.assertRaw(f.canonical, old)
+        assertEquals(null, metadata(f.stage))
+        f.io.reset()
+        armCommitOracle(f, expected) { assertEquals(original, c.reminders) }
+        val values = when (operation) {
+            "create" -> { c.create("More"); original + MORE }
+            "remove" -> { c.remove("a"); listOf(B) }
+            "edit" -> { assertTrue(c.edit("a", "New")); listOf(original.first().copy(text = "New"), B) }
+            "setDone" -> { assertTrue(c.setDone("a", !original.first().done)); listOf(original.first().copy(done = !original.first().done), B) }
+            "setTime" -> { assertTrue(c.setTime("a", NEW_TIME)); listOf(original.first().copy(time = NEW_TIME), B) }
+            else -> error("Unknown effective operation")
+        }
+        assertPublication(f, expected)
+        assertEquals(if (operation == "create") 1 else 0, f.ids)
+        assertFalse(c.recoveryRequired)
+        assertEquals(values, c.reminders)
+        assertPublished(f, expected, values)
+    }
+
+    private fun armPrepublicationFault(f: Fixture, kind: String, expected: String): P2IoException {
+        val failure = P2IoException("prepublication: $kind")
+        when (kind) {
+            "partial" -> {
+                f.io.maxWrite = 3
+                f.io.faults["write:2"] = failure
+                f.io.before = { event -> if (event == "write:2") {
+                    assertTrue(f.io.written in 1 until wire(expected).size)
+                    assertArrayEquals(wire(expected).copyOf(f.io.written), Files.readAllBytes(f.stage))
+                    f.assertRaw(f.canonical, f.old)
+                } }
+            }
+            "force" -> {
+                f.io.faults["force"] = failure
+                f.io.before = { event -> if (event == "force") {
+                    assertEquals(wire(expected).size, f.io.written)
+                    f.assertRaw(f.stage, expected)
+                    f.assertRaw(f.canonical, f.old)
+                } }
+            }
+            else -> error("Unknown prepublication fault")
+        }
+        return failure
+    }
+
+    private fun assertPrepublicationFailure(f: Fixture, kind: String, expected: String) {
+        assertFalse(f.io.forced)
+        assertTrue(f.io.closed)
+        assertFalse(f.io.moved)
+        if (kind == "partial") {
+            assertEquals(2, f.io.writeCalls)
+            assertTrue(f.io.written in 1 until wire(expected).size)
+        } else {
+            assertTrue(f.io.writeCalls > 0)
+            assertEquals(wire(expected).size, f.io.written)
+        }
+        val alias = if (f.old != "A") listOf("alias") else emptyList()
+        val trace = savePrefix(f.old != "A") + listOf("create", "attributes:stage") + alias +
+            (1..f.io.writeCalls).map { "write:$it" } +
+            (if (kind == "force") listOf("force") else emptyList()) +
+            listOf("close", "attributes:stage") + alias + "unlink"
+        assertEquals(trace, f.io.events)
+        assertEquals(null, metadata(f.stage))
+        f.assertRaw(f.canonical, f.old)
+        freshPure(f, f.old)
+    }
+
+    private fun prepublicationCase(id: String, old: String, kind: String) {
+        val invalid = kind == "invalidId" || kind == "invalidTime"
+        case(id, old, if (invalid) "N" else "absent") { f ->
+            if (invalid) {
+                val before = metadata(f.stage)
+                val bad = when (kind) {
+                    "invalidId" -> Reminder("bad\tid", "More")
+                    "invalidTime" -> MORE.copy(time = INVALID_TIME)
+                    else -> error("Unknown invalid candidate")
+                }
+                assertThrows(IllegalArgumentException::class.java) { f.store.save(listOf(NEW.first(), bad)) }
+                assertTrue(f.io.events.isEmpty())
+                freshPure(f, old)
+                assertStage(f, before, "N")
+                f.assertRaw(f.canonical, old)
+            } else {
+                val failure = armPrepublicationFault(f, kind, "N")
+                assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === failure)
+                assertPrepublicationFailure(f, kind, "N")
+            }
+            // Deliberate later explicit save after independently observing old bytes;
+            // no automatic retry. Establish that ordinary failure left no sticky fence.
+            f.io.reset()
+            armCommitOracle(f, "N")
+            f.store.save(NEW)
+            assertPublication(f, "N", stale = invalid)
+            assertPublished(f, "N", NEW)
+        }
+    }
+
+    private fun assertFenced(f: Fixture, c: ReminderController, stale: List<Reminder>) {
+        val trace = f.io.events.toList()
+        val ids = f.ids
+        assertTrue(c.recoveryRequired)
+        assertEquals(stale, c.reminders)
+        val attempts: List<() -> Unit> = listOf(
+            { c.create("More") }, { c.create(" ") },
+            { c.remove("a") }, { c.remove("missing") },
+            { c.edit("a", "New"); Unit }, { c.edit("missing", " "); Unit },
+            { c.setDone("a", true); Unit }, { c.setDone("missing", false); Unit },
+            { c.setTime("a", NEW_TIME); Unit }, { c.setTime("missing", INVALID_TIME); Unit },
+            { f.store.save(NEW) }, { f.store.save(listOf(Reminder("bad\tid", "More"))) },
+        )
+        for (attempt in attempts) {
+            val error = assertThrows(IllegalStateException::class.java) { attempt() }
+            assertEquals("Persistence recovery requires a fresh process", error.message)
+            assertEquals(trace, f.io.events)
+            assertEquals(ids, f.ids)
+            assertEquals(stale, c.reminders)
+            assertTrue(c.recoveryRequired)
+        }
+    }
+
+    private fun unknownCase(id: String, old: String, kind: String, expected: String) = case(id, old) { f ->
+        val c = f.controller()
+        val stale = model(old)
+        assertEquals(stale, c.reminders)
+        assertEquals(loadTrace(old != "A"), f.io.events)
+        f.io.reset()
+        armCommitOracle(f, expected) { assertEquals(stale, c.reminders) }
+        val failure = if (kind == "unsupported") {
+            java.nio.file.AtomicMoveNotSupportedException(f.stage.toString(), f.canonical.toString(), "fixture")
+        } else P2IoException("fixture $kind")
+        val actual = kind == "lostAck"
+        when (kind) {
+            "lostAck" -> f.io.afterMove = {
+                f.assertRaw(f.canonical, expected)
+                assertEquals(null, metadata(f.stage))
+                assertEquals(stale, c.reminders)
+                throw failure
+            }
+            "unsupported", "io" -> f.io.faults["move"] = failure
+            else -> error("Unknown move fault")
+        }
+        val error = assertThrows(P2Recovery::class.java) { c.create("More") }
+        assertEquals(P2Reason.COMMIT_OUTCOME_UNKNOWN, error.reason)
+        assertTrue(error.cause === failure)
+        assertEquals(1, f.ids)
+        assertPublication(f, expected, actualMove = actual)
+        f.assertRaw(f.canonical, if (actual) expected else old)
+        f.assertRaw(f.stage, if (actual) "absent" else expected)
+        assertFenced(f, c, stale)
+        f.io.reset() // Trace only; never clear the actual store/controller fence.
+        val stageBefore = metadata(f.stage)
+        val values = if (actual) stale + MORE else stale
+        assertEquals(values, f.store.load())
+        assertEquals(loadTrace(actual || old != "A"), f.io.events)
+        assertFenced(f, c, stale)
+        assertStage(f, stageBefore, if (actual) "absent" else expected)
+        // Fresh owner is a JVM fixture, not an actual Android process restart.
+        val freshStageBefore = metadata(f.stage)
+        val observer = f.freshIo()
+        val fresh = ReminderController(f.freshStore(observer)) { throw AssertionError("Unexpected fresh-owner id") }
+        assertEquals(values, fresh.reminders)
+        assertFalse(fresh.recoveryRequired)
+        assertEquals(loadTrace(actual || old != "A"), observer.events)
+        f.assertRaw(f.canonical, if (actual) expected else old)
+        assertStage(f, freshStageBefore, if (actual) "absent" else expected)
+    }
+
+    private fun unrelated(f: Fixture): Map<P2Path, String> = linkedMapOf(
+        f.parent.resolve("reminders-v1.txt.bak") to "L1",
+        f.parent.resolve("reminders-v1.txt.new") to "L2",
+        f.parent.resolve("unrelated.txt") to "L3",
+        f.parent.resolve("another.nwr") to "EDGE",
+        f.parent.resolve("another.nwr.nwr-stage") to "N",
+    ).also { entries -> entries.forEach { (path, name) ->
+        Files.createFile(path, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(MODE))
+        Files.write(path, wire(name))
+    } }
+
+    private fun assertUnrelated(f: Fixture, entries: Map<P2Path, String>, before: Map<P2Path, Metadata?>) {
+        // Observe ALL metadata before any oracle content read.
+        assertEquals(before, entries.keys.associateWith { metadata(it) })
+        entries.forEach { (path, name) -> f.assertRaw(path, name) }
+    }
+
+    private fun interruptedCase(id: String, old: String, stage: String) = case(id, old, stage) { f ->
+        val entries = unrelated(f)
+        val siblingBefore = entries.keys.associateWith { metadata(it) }
+        val stageBefore = metadata(f.stage)
+        assertPure(f, old)
+        assertStage(f, stageBefore, stage)
+        f.assertRaw(f.canonical, old)
+        f.io.reset()
+        armCommitOracle(f, "N")
+        f.store.save(NEW)
+        assertPublication(f, "N", stale = true)
+        assertPublished(f, "N", NEW)
+        assertUnrelated(f, entries, siblingBefore)
+    }
+
+    private fun unsafeStageCase(id: String, old: String, kind: String) = case(id, old) { f ->
+        var extra: P2Path? = null
+        val symlink = kind == "symlink" || kind == "dangling"
+        when (kind) {
+            "symlink", "dangling" -> {
+                val target = f.parent.resolve("stage-link-target")
+                extra = target
+                if (kind == "symlink") Files.write(target, wire("N"))
+                Files.createSymbolicLink(f.stage, target.fileName)
+            }
+            "directory" -> {
+                Files.createDirectory(f.stage)
+                val child = f.stage.resolve("child")
+                extra = child
+                Files.write(child, wire("N"))
+            }
+            "hardlink" -> {
+                Files.setPosixFilePermissions(f.canonical, MODE)
+                Files.createLink(f.stage, f.canonical)
+            }
+            else -> {
+                f.stage("N")
+                if (kind == "broadMode") Files.setPosixFilePermissions(f.stage, MODE + P2Permission.GROUP_READ)
+            }
+        }
+        val stageBefore = checkNotNull(metadata(f.stage))
+        val extraBefore = extra?.let { metadata(it) }
+        // A canonical read is permitted; a hardlink alias may share the changed atime.
+        fun unchangedStageMetadata() {
+            val after = checkNotNull(metadata(f.stage))
+            assertEquals(stageBefore, if (kind == "hardlink") after.copy(accessed = stageBefore.accessed) else after)
+        }
+        assertPure(f, old)
+        unchangedStageMetadata()
+        f.io.reset()
+        val failure = when (kind) {
+            "unlink" -> P2IoException("stale unlink refused").also { f.io.faults["unlink"] = it }
+            "attributes" -> P2IoException("stale attributes unavailable").also { f.io.faults["attributes:stage"] = it }
+            "sameFile" -> P2IoException("alias inspection unavailable").also { f.io.faults["alias"] = it }
+            else -> null
+        }
+        if (kind == "nonregular" || kind == "owner") {
+            f.io.alterAttributes = { path, actual ->
+                if (path == f.stage) object : P2Attributes by actual {
+                    override fun isRegularFile(): Boolean = kind != "nonregular" && actual.isRegularFile
+                    override fun isOther(): Boolean = kind == "nonregular" || actual.isOther
+                    override fun owner(): java.nio.file.attribute.UserPrincipal =
+                        if (kind == "owner") object : java.nio.file.attribute.UserPrincipal {
+                            override fun getName(): String = "phase3-injected-other-owner"
+                        } else actual.owner()
+                } else actual
+            }
+        }
+        if (failure != null) {
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === failure)
+        } else {
+            val rejected = assertThrows(IllegalStateException::class.java) { f.store.save(NEW) }
+            val message = when (kind) {
+                "broadMode" -> "Unsafe staging permissions"
+                "hardlink" -> "Staging entry aliases the canonical file"
+                else -> "Unsafe staging entry"
+            }
+            assertEquals(message, rejected.message)
+        }
+        val suffix = when (kind) {
+            "unlink" -> (if (old != "A") listOf("alias") else emptyList()) + "unlink"
+            "sameFile", "hardlink" -> listOf("alias")
+            else -> emptyList()
+        }
+        assertEquals(savePrefix(old != "A") + suffix, f.io.events)
+        assertEquals(0, f.io.writeCalls)
+        assertFalse(f.io.forced)
+        assertFalse(f.io.closed)
+        assertFalse(f.io.moved)
+        unchangedStageMetadata()
+        freshPure(f, old)
+        unchangedStageMetadata()
+        extra?.let { assertEquals(extraBefore, metadata(it)) }
+        f.assertRaw(f.canonical, old)
+        when {
+            symlink -> {
+                assertEquals(checkNotNull(extra).fileName, Files.readSymbolicLink(f.stage))
+                f.assertRaw(checkNotNull(extra), if (kind == "dangling") "A" else "N")
+            }
+            kind == "directory" -> f.assertRaw(checkNotNull(extra), "N")
+            kind == "hardlink" -> {
+                assertTrue(Files.isSameFile(f.stage, f.canonical))
+                f.assertRaw(f.stage, old)
+            }
+            else -> f.assertRaw(f.stage, "N")
+        }
+    }
+
+    private fun codecCase(id: String, old: String) = case(id, old) { f ->
+        val values = f.store.load()
+        assertEquals(model(old), values)
+        assertEquals(loadTrace(true), f.io.events)
+        f.assertRaw(f.canonical, old)
+        f.io.reset()
+        armCommitOracle(f, old)
+        f.store.save(values)
+        assertPublication(f, old)
+        assertPublished(f, old, values)
+        // The literal wire fixture, not the serializer, supplies the oracle.
+        assertFalse(wire(old).last() == '\n'.code.toByte())
+    }
+
+    private fun unrelatedCase(id: String, old: String, stage: String, forceFailure: Boolean) = case(id, old, stage) { f ->
+        val entries = unrelated(f)
+        val loadBefore = entries.keys.associateWith { metadata(it) }
+        val stageBefore = metadata(f.stage)
+        assertPure(f, old)
+        assertStage(f, stageBefore, stage)
+        f.assertRaw(f.canonical, old)
+        assertUnrelated(f, entries, loadBefore)
+        val before = entries.keys.associateWith { metadata(it) }
+        f.io.reset()
+        if (forceFailure) {
+            val failure = armPrepublicationFault(f, "force", "N")
+            assertTrue(assertThrows(P2IoException::class.java) { f.store.save(NEW) } === failure)
+            assertPrepublicationFailure(f, "force", "N")
+        } else {
+            armCommitOracle(f, "N")
+            f.store.save(NEW)
+            assertPublication(f, "N", stale = stage != "absent")
+            assertPublished(f, "N", NEW)
+        }
+        assertUnrelated(f, entries, before)
+    }
+
+    @Test
+    fun Phase3_R01_absence_ignores_orphan_stage() {
+        pureCase("R01-01", "A", "absent")
+        pureCase("R01-02", "A", "PARTIAL")
+        pureCase("R01-03", "A", "N")
+    }
+
+    @Test
+    fun Phase3_R02_canonical_outranks_every_stage() {
+        pureCase("R02-01", "L1", "PARTIAL", newer = true)
+        pureCase("R02-02", "L1", "MALFORMED", newer = true)
+        pureCase("R02-03", "L1", "N", newer = true)
+        pureCase("R02-04", "L2", "PARTIAL", newer = true)
+        pureCase("R02-05", "L2", "MALFORMED", newer = true)
+        pureCase("R02-06", "L2", "N", newer = true)
+        pureCase("R02-07", "L3", "PARTIAL", newer = true)
+        pureCase("R02-08", "L3", "MALFORMED", newer = true)
+        pureCase("R02-09", "L3", "N", newer = true)
+        pureCase("R02-10", "E", "PARTIAL", newer = true)
+        pureCase("R02-11", "E", "MALFORMED", newer = true)
+        pureCase("R02-12", "E", "N", newer = true)
+    }
+
+    @Test
+    fun Phase3_R03_invalid_canonical_never_promotes_stage() {
+        invalidCase("R03-01", "INVALID_L1", "N", controllerToo = true)
+        invalidCase("R03-02", "INVALID_L2", "N", controllerToo = true)
+        invalidCase("R03-03", "INVALID_L3", "N", controllerToo = true)
+        invalidCase("R03-04", "INVALID_HEADER", "N", controllerToo = true)
+        invalidCase("R03-05", "INVALID_EMPTY", "N", controllerToo = true)
+    }
+
+    @Test
+    fun Phase3_R04_read_failures_are_not_absence() {
+        readFailureCase("R04-01", "L1", "attributes:canonical", "denied")
+        readFailureCase("R04-02", "L1", "attributes:canonical", "io")
+        readFailureCase("R04-03", "L1", "access:canonical", "denied")
+        readFailureCase("R04-04", "L1", "read:canonical", "io")
+        readFailureCase("R04-05", "L1", "read:canonical", "missing")
+        readFailureCase("R04-06", "L2", "attributes:canonical", "denied")
+        readFailureCase("R04-07", "L2", "attributes:canonical", "io")
+        readFailureCase("R04-08", "L2", "access:canonical", "denied")
+        readFailureCase("R04-09", "L2", "read:canonical", "io")
+        readFailureCase("R04-10", "L2", "read:canonical", "missing")
+    }
+
+    @Test
+    fun Phase3_R05_legacy_load_and_all_noops_are_pure() {
+        noOpCase("R05-01", "L1", "absent")
+        noOpCase("R05-02", "L1", "N")
+        noOpCase("R05-03", "L2", "absent")
+        noOpCase("R05-04", "L2", "N")
+    }
+
+    @Test
+    fun Phase3_R06_first_effective_operation_migrates_legacy_atomically() {
+        effectiveCase("R06-01", "L1", "create", "L1_create_EXPECTED")
+        effectiveCase("R06-02", "L1", "remove", "L1_remove_EXPECTED")
+        effectiveCase("R06-03", "L1", "edit", "L1_edit_EXPECTED")
+        effectiveCase("R06-04", "L1", "setDone", "L1_setDone_EXPECTED")
+        effectiveCase("R06-05", "L1", "setTime", "L1_setTime_EXPECTED")
+        effectiveCase("R06-06", "L2", "create", "L2_create_EXPECTED")
+        effectiveCase("R06-07", "L2", "remove", "L2_remove_EXPECTED")
+        effectiveCase("R06-08", "L2", "edit", "L2_edit_EXPECTED")
+        effectiveCase("R06-09", "L2", "setDone", "L2_setDone_EXPECTED")
+        effectiveCase("R06-10", "L2", "setTime", "L2_setTime_EXPECTED")
+    }
+
+    @Test
+    fun Phase3_R07_legacy_prepublication_failure_preserves_raw_bytes() {
+        prepublicationCase("R07-01", "L1", "invalidId")
+        prepublicationCase("R07-02", "L1", "invalidTime")
+        prepublicationCase("R07-03", "L1", "partial")
+        prepublicationCase("R07-04", "L1", "force")
+        prepublicationCase("R07-05", "L2", "invalidId")
+        prepublicationCase("R07-06", "L2", "invalidTime")
+        prepublicationCase("R07-07", "L2", "partial")
+        prepublicationCase("R07-08", "L2", "force")
+    }
+
+    @Test
+    fun Phase3_R08_legacy_move_refusal_never_falls_back() {
+        unknownCase("R08-01", "L1", "unsupported", "L1_create_EXPECTED")
+        unknownCase("R08-02", "L1", "io", "L1_create_EXPECTED")
+        unknownCase("R08-03", "L2", "unsupported", "L2_create_EXPECTED")
+        unknownCase("R08-04", "L2", "io", "L2_create_EXPECTED")
+    }
+
+    @Test
+    fun Phase3_R09_fresh_owner_recovers_interrupted_staging_only_on_save() {
+        interruptedCase("R09-01", "A", "PARTIAL")
+        interruptedCase("R09-02", "A", "EDGE")
+        interruptedCase("R09-03", "L3", "PARTIAL")
+        interruptedCase("R09-04", "L3", "EDGE")
+    }
+
+    @Test
+    fun Phase3_R10_unsafe_stale_stage_does_not_block_pure_load() {
+        unsafeStageCase("R10-01", "L3", "unlink")
+        unsafeStageCase("R10-02", "L3", "attributes")
+        unsafeStageCase("R10-03", "L3", "symlink")
+        unsafeStageCase("R10-04", "L3", "dangling")
+        unsafeStageCase("R10-05", "L3", "directory")
+        unsafeStageCase("R10-06", "L3", "nonregular")
+        unsafeStageCase("R10-07", "L3", "owner")
+        unsafeStageCase("R10-08", "L3", "broadMode")
+        unsafeStageCase("R10-09", "L3", "hardlink")
+        unsafeStageCase("R10-10", "L3", "sameFile")
+        unsafeStageCase("R10-11", "A", "unlink")
+    }
+
+    @Test
+    fun Phase3_R11_actual_move_lost_ack_recovers_exact_new_bytes() {
+        unknownCase("R11-01", "A", "lostAck", "A_create_EXPECTED")
+        unknownCase("R11-02", "L1", "lostAck", "L1_create_EXPECTED")
+        unknownCase("R11-03", "L2", "lostAck", "L2_create_EXPECTED")
+        unknownCase("R11-04", "L3", "lostAck", "L3_create_EXPECTED")
+    }
+
+    @Test
+    fun Phase3_R12_frozen_codec_golden_and_rejection_replay() {
+        codecCase("R12-01", "E")
+        codecCase("R12-02", "L3")
+        codecCase("R12-03", "EDGE")
+        invalidCase("R12-04", "INVALID_L1", "absent", controllerToo = false)
+        invalidCase("R12-05", "INVALID_L2", "absent", controllerToo = false)
+        invalidCase("R12-06", "INVALID_L3", "absent", controllerToo = false)
+        invalidCase("R12-07", "INVALID_HEADER", "absent", controllerToo = false)
+        invalidCase("R12-08", "INVALID_EMPTY", "absent", controllerToo = false)
+    }
+
+    @Test
+    fun Phase3_R13_unrelated_siblings_are_never_recovery_authority() {
+        unrelatedCase("R13-01", "A", "absent", forceFailure = false)
+        unrelatedCase("R13-02", "L3", "PARTIAL", forceFailure = false)
+        unrelatedCase("R13-03", "L1", "absent", forceFailure = true)
+    }
+}
