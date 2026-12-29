@@ -1,8 +1,8 @@
 # Phase List — NudgeWhen v0.1.6
 
-**Document status:** Phase 2 documentary closure candidate — Phases 0 through 2 complete; 3 Complete / 5 Planned. Phases 0 and 1 are formally Complete; Phase 2 implementation is landed and qualified. Formal Phase 2 completion requires qualified documentary landing and separate maintainer acceptance. The formal model remains 2 Complete / 6 Planned. Phase 3 is not authorized.
+**Document status:** Phase 3 documentary closure candidate — Phases 0 through 3 complete; 4 Complete / 4 Planned. Phases 0 through 2 are formally Complete; the Phase 3 compatibility and recovery proof is landed and JVM-qualified. Formal Phase 3 completion requires qualified documentary landing and separate maintainer acceptance. The formal model remains 3 Complete / 5 Planned. Phase 4 is not authorized.
 
-The active charter is [release-charter.md](release-charter.md). Phase 0 was formally accepted on 2026-12-21 and its bootstrap exception is permanently terminated. Phase 1 was formally accepted on 2026-12-22; the [owner-adopted architecture and proof matrix](reliable-persistence-architecture.md) are preserved at their historical checkpoint. The Phase 2 implementation is landed and qualified; [EXP-0101](../../agentic-development/experiments/EXP-0101.md) records its evidence. Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. Phase 3 is not authorized. The D0 route is PARKED and all operational holds remain.
+The active charter is [release-charter.md](release-charter.md). Phase 0 was formally accepted on 2026-12-21 and its bootstrap exception is permanently terminated. Phase 1 was formally accepted on 2026-12-22; the [owner-adopted architecture and proof matrix](reliable-persistence-architecture.md) are preserved at their historical checkpoint. Phase 2 was formally accepted on 2026-12-24; [EXP-0101](../../agentic-development/experiments/EXP-0101.md) retains its historical implementation and closure-candidate evidence. The landed Phase 3 test-only proof is recorded in [EXP-0102](../../agentic-development/experiments/EXP-0102.md); documentary qualification and separate formal acceptance remain required. Status values are lifecycle values, not permission grants. Each phase requires its own explicit authorization and evidence. Phase 4 is not authorized. The D0 route is PARKED and all operational holds remain.
 
 ## Phase 0 — Release Definition & Bootstrap
 
@@ -46,11 +46,11 @@ Prove NWR1/NWR2 backward loading, NWR3 exact byte compatibility, lazy migration 
 
 ### Acceptance boundary
 
-Retained compatibility suite plus focused recovery tests pass. Explicitly qualify post-commit uncertainty and remaining storage limits; do not claim unconditional crash durability.
+Retained compatibility suite plus focused recovery tests pass. Explicitly qualify post-commit uncertainty and remaining storage limits; do not claim unconditional crash durability. The landed recovery proof has 249 passing JVM identities, 86 passing cases and R01–R13 bounded JVM evidence; formal completion remains conditional on separate documentary landing and maintainer acceptance.
 
 ### Status
 
-Planned
+Complete
 
 ## Phase 4 — Application Integration & Regression
 
