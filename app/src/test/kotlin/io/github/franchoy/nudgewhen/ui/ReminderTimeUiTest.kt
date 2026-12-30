@@ -1,5 +1,15 @@
 package io.github.franchoy.nudgewhen.ui
 
+import io.github.franchoy.nudgewhen.ReminderAccess
+import io.github.franchoy.nudgewhen.ReminderActionResult
+import io.github.franchoy.nudgewhen.ReminderMutation
+import io.github.franchoy.nudgewhen.ReminderPresentation
+import io.github.franchoy.nudgewhen.ReminderSession
+import io.github.franchoy.nudgewhen.domain.PersistenceRecoveryReason
+import io.github.franchoy.nudgewhen.domain.PersistenceRecoveryRequiredException
+import io.github.franchoy.nudgewhen.domain.Reminder
+import io.github.franchoy.nudgewhen.domain.ReminderController
+import io.github.franchoy.nudgewhen.domain.ReminderStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
@@ -322,6 +332,119 @@ class ReminderTimeUiTest {
             return block()
         } finally {
             Locale.setDefault(Locale.Category.FORMAT, previous)
+        }
+    }
+}
+
+/** Pure presentation/time action policies used by the actual Phase 4 wiring. */
+class ReminderApplicationTimePhase4Test {
+    private val date = LocalDate.of(2026, 1, 2)
+    private val original = Reminder("a", "First", false, LocalDateTime.of(2026, 1, 2, 3, 4))
+
+    private class Store(initial: List<Reminder>) : ReminderStore {
+        var contents = initial
+        var loads = 0
+        var saves = 0
+        var failure: Exception? = null
+        override fun load(): List<Reminder> { loads += 1; return contents }
+        override fun save(reminders: List<Reminder>) {
+            saves += 1
+            failure?.let { throw it }
+            contents = reminders.toList()
+        }
+    }
+
+    @Test
+    fun P4_I01_06_startup_error_is_distinct_from_healthy_empty_and_never_writable() {
+        val healthy = ReminderSession.open { ReminderController(Store(emptyList())) { "unused" } }.presentation()
+        val failed = ReminderSession.open { throw java.io.IOException("private details must not appear") }.presentation()
+        assertEquals(ReminderAccess.READY, healthy.access)
+        assertEquals(true, healthy.writable)
+        assertEquals(null, healthy.notice)
+        assertEquals(ReminderAccess.STARTUP_ERROR, failed.access)
+        assertEquals(false, failed.writable)
+        assertEquals(false, failed.stale)
+        assertEquals(healthy.reminders, failed.reminders)
+        assertEquals(false, failed.notice!!.contains("private details"))
+        assertEquals(true, failed.notice!!.contains("Changes are disabled"))
+    }
+
+    @Test
+    fun P4_I03_03_missing_or_invalid_time_has_no_persistence_effect() {
+        val store = Store(listOf(original))
+        val session = ReminderSession.open { ReminderController(store) { error("No time action may generate an ID") } }
+        // The adopted date/UTC conversion is unchanged; the actual Back/Cancel
+        // and Next handlers are reviewed statically, not simulated as Android UI.
+        assertEquals(date, ReminderTimeUi.pickerMillisToDate(ReminderTimeUi.dateToPickerMillis(date)))
+        assertEquals(ReminderActionResult.MISSING_DATE, session.dispatch(ReminderMutation.ConfirmTime("a", null, 3, 4)))
+        assertEquals(ReminderActionResult.INVALID_TIME, session.dispatch(ReminderMutation.ConfirmTime("a", date, 24, 4)))
+        assertEquals(ReminderActionResult.INVALID_TIME, session.dispatch(ReminderMutation.ConfirmTime("a", date, 3, 60)))
+        assertEquals(listOf(original), session.presentation().reminders)
+        assertEquals(0, store.saves)
+        assertEquals(1, store.loads)
+    }
+
+    @Test
+    fun P4_I03_04_result_policy_keeps_drafts_except_on_the_existing_success_boundary() {
+        for (result in ReminderActionResult.values()) {
+            assertEquals(result == ReminderActionResult.CHANGED, result.clearCreateDraft)
+            assertEquals(result == ReminderActionResult.CHANGED || result == ReminderActionResult.ACCEPTED_NO_CHANGE, result.accepted)
+        }
+        val store = Store(listOf(original))
+        val session = ReminderSession.open { ReminderController(store) { "unused" } }
+        assertEquals(ReminderActionResult.ACCEPTED_NO_CHANGE, session.dispatch(ReminderMutation.Edit("a", "First")))
+        assertEquals(ReminderActionResult.ACCEPTED_NO_CHANGE, session.dispatch(ReminderMutation.ConfirmTime("a", date, 3, 4)))
+        assertEquals(ReminderActionResult.REJECTED, session.dispatch(ReminderMutation.ConfirmTime("missing", date, 3, 4)))
+        assertEquals(0, store.saves)
+        assertEquals(ReminderActionResult.CHANGED, session.dispatch(ReminderMutation.ConfirmTime("a", date, 5, 6)))
+        assertEquals(LocalDateTime.of(2026, 1, 2, 5, 6), session.presentation().reminders.single().time)
+        assertEquals(ReminderActionResult.CHANGED, session.dispatch(ReminderMutation.ClearTime("a")))
+        assertEquals(null, session.presentation().reminders.single().time)
+        assertEquals(ReminderActionResult.ACCEPTED_NO_CHANGE, session.dispatch(ReminderMutation.ClearTime("a")))
+        assertEquals(2, store.saves)
+    }
+
+    @Test
+    fun P4_I04_time_failure_keeps_prior_display_and_does_not_accept_draft() {
+        for (action in listOf(ReminderMutation.ConfirmTime("a", date, 5, 6), ReminderMutation.ClearTime("a"))) {
+            val store = Store(listOf(original))
+            val session = ReminderSession.open { ReminderController(store) { "unused" } }
+            store.failure = java.io.IOException("controlled")
+            var display: ReminderPresentation? = null
+            val result = session.dispatchAndPresent(action) { display = it }
+            assertEquals(ReminderActionResult.ORDINARY_FAILURE, result)
+            assertEquals(false, result.accepted)
+            assertEquals(true, display!!.writable)
+            assertEquals(false, display!!.stale)
+            assertEquals(listOf(original), display!!.reminders)
+            assertEquals("The change could not be saved.", display!!.notice)
+            assertEquals(1, store.saves)
+        }
+    }
+
+    @Test
+    fun P4_I05_time_uncertainty_produces_global_stale_notice_and_refuses_late_confirmation() {
+        for (reason in PersistenceRecoveryReason.values()) {
+            val store = Store(listOf(original))
+            val session = ReminderSession.open { ReminderController(store) { error("Fenced create must not generate an ID") } }
+            val late = { session.dispatch(ReminderMutation.ConfirmTime("a", null, 99, 99)) }
+            store.failure = PersistenceRecoveryRequiredException(reason, java.io.IOException("private details"))
+            var display: ReminderPresentation? = null
+            assertEquals(ReminderActionResult.BLOCKED, session.dispatchAndPresent(ReminderMutation.ClearTime("a")) { display = it })
+            assertEquals(ReminderAccess.RECOVERY_REQUIRED, display!!.access)
+            assertEquals(false, display!!.writable)
+            assertEquals(true, display!!.stale)
+            assertEquals(listOf(original), display!!.reminders)
+            val notice = display!!.notice!!
+            assertEquals(true, notice.contains("full app-process restart"))
+            assertEquals(true, notice.contains("may be stale"))
+            assertEquals(false, notice.contains("private details"))
+            assertEquals(false, notice.contains("rollback", ignoreCase = true))
+            store.failure = null
+            assertEquals(ReminderActionResult.BLOCKED, late())
+            assertEquals(ReminderActionResult.BLOCKED, session.dispatch(ReminderMutation.Create("new")))
+            assertEquals(1, store.saves)
+            assertEquals(1, store.loads)
         }
     }
 }

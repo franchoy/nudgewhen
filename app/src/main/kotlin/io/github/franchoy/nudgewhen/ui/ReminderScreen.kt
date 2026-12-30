@@ -30,7 +30,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.franchoy.nudgewhen.domain.Reminder
-import io.github.franchoy.nudgewhen.domain.ReminderController
+import io.github.franchoy.nudgewhen.ReminderAccess
+import io.github.franchoy.nudgewhen.ReminderActionResult
+import io.github.franchoy.nudgewhen.ReminderMutation
+import io.github.franchoy.nudgewhen.ReminderUiOwner
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
@@ -54,16 +57,22 @@ private enum class TimeSelectorStep {
 }
 
 @Composable
-fun ReminderScreen(
-    controller: ReminderController,
+internal fun ReminderScreen(
+    owner: ReminderUiOwner,
     modifier: Modifier = Modifier,
 ) {
-    var input by remember(controller) { mutableStateOf("") }
-    var reminders by remember(controller) {
-        mutableStateOf(controller.reminders)
+    val presentation = owner.presentation
+    val reminders = presentation.reminders
+    val writable = presentation.writable
+    if (presentation.access == ReminderAccess.STARTUP_ERROR) {
+        Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+            Text(text = checkNotNull(presentation.notice), color = MaterialTheme.colorScheme.error)
+        }
+        return
     }
-    var editingId by remember(controller) { mutableStateOf<String?>(null) }
-    var editBuffer by remember(controller) { mutableStateOf("") }
+    var input by remember(owner) { mutableStateOf("") }
+    var editingId by remember(owner) { mutableStateOf<String?>(null) }
+    var editBuffer by remember(owner) { mutableStateOf("") }
 
     // Transient reminder-time selector authority.
     //
@@ -73,19 +82,21 @@ fun ReminderScreen(
     // `timeTargetId` is non-null. The Material3 picker states may internally
     // use saveable state, but that state is discarded together with the
     // picker when the transient parent authority resets.
-    var timeTargetId by remember(controller) { mutableStateOf<String?>(null) }
-    var timeStep by remember(controller) { mutableStateOf(TimeSelectorStep.DATE) }
-    var selectedDate by remember(controller) { mutableStateOf<LocalDate?>(null) }
-    var selectedHour by remember(controller) { mutableStateOf(0) }
-    var selectedMinute by remember(controller) { mutableStateOf(0) }
-    val timeErrors = remember(controller) { mutableStateMapOf<String, String>() }
+    var timeTargetId by remember(owner) { mutableStateOf<String?>(null) }
+    var timeStep by remember(owner) { mutableStateOf(TimeSelectorStep.DATE) }
+    var selectedDate by remember(owner) { mutableStateOf<LocalDate?>(null) }
+    var selectedHour by remember(owner) { mutableStateOf(0) }
+    var selectedMinute by remember(owner) { mutableStateOf(0) }
+    val timeErrors = remember(owner) { mutableStateMapOf<String, String>() }
     // Use a fresh, non-saveable composition key for each picker opening. Material3
     // picker states may be saveable; a new key prevents an unconsumed state entry
     // from the previous Activity from restoring an abandoned picker draft.
-    var timeSelectorKey by remember(controller) { mutableStateOf(UUID.randomUUID().toString()) }
+    var timeSelectorKey by remember(owner) { mutableStateOf(UUID.randomUUID().toString()) }
 
     fun openTimeSelector(reminder: Reminder) {
-        val existing = reminder.time
+        if (!owner.writableNow()) return
+        val current = owner.currentReminder(reminder.id) ?: return
+        val existing = current.time
         val now = LocalDateTime.now()
         timeErrors.remove(reminder.id)
         if (existing != null) {
@@ -121,6 +132,7 @@ fun ReminderScreen(
     }
 
     fun confirmDateSelection(date: LocalDate) {
+        if (!owner.writableNow()) return
         timeTargetId?.let { timeErrors.remove(it) }
         selectedDate = date
         timeStep = TimeSelectorStep.TIME
@@ -128,45 +140,26 @@ fun ReminderScreen(
 
     fun confirmTimeSelection(hour: Int, minute: Int) {
         val targetId = timeTargetId ?: return
-        val date = selectedDate
-        if (date == null) {
-            reportTimeError("Select a date before confirming the time.")
-            return
+        val result = owner.perform(ReminderMutation.ConfirmTime(targetId, selectedDate, hour, minute))
+        when (result) {
+            ReminderActionResult.CHANGED, ReminderActionResult.ACCEPTED_NO_CHANGE -> {
+                timeErrors.remove(targetId)
+                discardTimeDraft()
+            }
+            ReminderActionResult.MISSING_DATE -> reportTimeError("Select a date before confirming the time.")
+            ReminderActionResult.INVALID_TIME -> reportTimeError("The selected date and time are not a valid reminder time.")
+            ReminderActionResult.BLOCKED -> discardTimeDraft() // Global recovery/startup notice is authoritative.
+            else -> reportTimeError("The reminder time could not be saved.")
         }
-        val time = try {
-            ReminderTimeUi.buildReminderTime(date, hour, minute)
-        } catch (e: IllegalArgumentException) {
-            reportTimeError("The selected date and time are not a valid reminder time.")
-            return
-        }
-        val accepted = try {
-            controller.setTime(targetId, time)
-        } catch (e: Exception) {
-            reportTimeError("The reminder time could not be saved.")
-            return
-        }
-        if (!accepted) {
-            reportTimeError("The reminder time could not be saved.")
-            return
-        }
-        reminders = controller.reminders
-        timeErrors.remove(targetId)
-        discardTimeDraft()
     }
 
     fun clearReminderTime(reminder: Reminder) {
-        val accepted = try {
-            controller.setTime(reminder.id, null)
-        } catch (e: Exception) {
+        val result = owner.perform(ReminderMutation.ClearTime(reminder.id))
+        if (result.accepted) {
+            timeErrors.remove(reminder.id)
+        } else if (result != ReminderActionResult.BLOCKED) {
             timeErrors[reminder.id] = "The reminder time could not be cleared."
-            return
         }
-        if (!accepted) {
-            timeErrors[reminder.id] = "The reminder time could not be cleared."
-            return
-        }
-        reminders = controller.reminders
-        timeErrors.remove(reminder.id)
     }
 
     Column(
@@ -174,23 +167,23 @@ fun ReminderScreen(
             .fillMaxSize()
             .padding(16.dp),
     ) {
+        presentation.notice?.let { message ->
+            Text(text = message, color = MaterialTheme.colorScheme.error)
+        }
         Row(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = { if (owner.writableNow()) input = it },
+                enabled = writable,
                 modifier = Modifier.weight(1f),
                 label = { Text("New reminder") },
                 singleLine = true,
             )
             Button(
+                enabled = writable,
                 onClick = {
-                    val before = reminders
-                    controller.create(input)
-                    val after = controller.reminders
-                    if (after != before) {
-                        reminders = after
-                        input = ""
-                    }
+                    val result = owner.perform(ReminderMutation.Create(input))
+                    if (result.clearCreateDraft) input = ""
                 },
             ) {
                 Text("Add")
@@ -198,7 +191,7 @@ fun ReminderScreen(
         }
 
         if (reminders.isEmpty()) {
-            Text("No reminders")
+            Text(if (presentation.stale) "Last published snapshot is empty" else "No reminders")
         } else {
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(items = reminders, key = { it.id }) { reminder ->
@@ -207,26 +200,25 @@ fun ReminderScreen(
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(
                                     checked = reminder.done,
+                                    enabled = writable,
                                     onCheckedChange = { newChecked ->
-                                        val accepted = controller.setDone(reminder.id, newChecked)
-                                        if (accepted) {
-                                            reminders = controller.reminders
-                                        }
+                                        owner.perform(ReminderMutation.SetDone(reminder.id, newChecked))
                                     },
                                 )
                                 OutlinedTextField(
                                     value = editBuffer,
-                                    onValueChange = { editBuffer = it },
+                                    onValueChange = { if (owner.writableNow()) editBuffer = it },
+                                    enabled = writable,
                                     modifier = Modifier.weight(1f),
                                     label = { Text("Edit reminder") },
                                     singleLine = true,
                                 )
                                 TextButton(
+                                    enabled = writable,
                                     onClick = {
                                         val activeEditingId = reminder.id
-                                        val accepted = controller.edit(activeEditingId, editBuffer)
-                                        if (accepted) {
-                                            reminders = controller.reminders
+                                        val result = owner.perform(ReminderMutation.Edit(activeEditingId, editBuffer))
+                                        if (result.accepted) {
                                             editingId = null
                                             editBuffer = ""
                                         }
@@ -247,11 +239,9 @@ fun ReminderScreen(
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(
                                     checked = reminder.done,
+                                    enabled = writable,
                                     onCheckedChange = { newChecked ->
-                                        val accepted = controller.setDone(reminder.id, newChecked)
-                                        if (accepted) {
-                                            reminders = controller.reminders
-                                        }
+                                        owner.perform(ReminderMutation.SetDone(reminder.id, newChecked))
                                     },
                                 )
                                 Text(
@@ -259,17 +249,22 @@ fun ReminderScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
+                                    enabled = writable,
                                     onClick = {
-                                        editBuffer = reminder.text
-                                        editingId = reminder.id
+                                        if (owner.writableNow()) {
+                                            owner.currentReminder(reminder.id)?.let { current ->
+                                                editBuffer = current.text
+                                                editingId = current.id
+                                            }
+                                        }
                                     },
                                 ) {
                                     Text("Edit")
                                 }
                                 TextButton(
+                                    enabled = writable,
                                     onClick = {
-                                        controller.remove(reminder.id)
-                                        reminders = controller.reminders
+                                        owner.perform(ReminderMutation.Remove(reminder.id))
                                     },
                                 ) {
                                     Text("Remove")
@@ -278,7 +273,8 @@ fun ReminderScreen(
                         }
                         ReminderTimeControls(
                             reminder = reminder,
-                            errorMessage = timeErrors[reminder.id],
+                            errorMessage = if (writable) timeErrors[reminder.id] else null,
+                            enabled = writable,
                             onOpenSelector = { openTimeSelector(reminder) },
                             onClearTime = { clearReminderTime(reminder) },
                         )
@@ -288,7 +284,7 @@ fun ReminderScreen(
         }
     }
 
-    timeTargetId?.let { activeTargetId ->
+    if (writable) timeTargetId?.let { activeTargetId ->
         key(timeSelectorKey) {
             ReminderTimeSelector(
                 step = timeStep,
@@ -317,6 +313,7 @@ fun ReminderScreen(
 private fun ReminderTimeControls(
     reminder: Reminder,
     errorMessage: String?,
+    enabled: Boolean,
     onOpenSelector: () -> Unit,
     onClearTime: () -> Unit,
 ) {
@@ -329,11 +326,11 @@ private fun ReminderTimeControls(
                     modifier = Modifier.weight(1f),
                 )
             }
-            TextButton(onClick = onOpenSelector) {
+            TextButton(enabled = enabled, onClick = onOpenSelector) {
                 Text(if (time == null) "Set time" else "Change time")
             }
             if (time != null) {
-                TextButton(onClick = onClearTime) {
+                TextButton(enabled = enabled, onClick = onClearTime) {
                     Text("Clear time")
                 }
             }
